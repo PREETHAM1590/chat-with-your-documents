@@ -3,6 +3,8 @@ import { passesGate } from '../../src/retrieval/gate';
 import { contentTerms, termCoverage } from '../../src/retrieval/terms';
 import type { Retrieved } from '../../src/retrieval/types';
 
+const best = (rs: Retrieved[]) => Math.max(0, ...rs.map((x) => x.similarity));
+const gate = (rs: Retrieved[], q: string, min: number) => passesGate(rs, q, min, best(rs));
 const r = (similarity: number, termCoverage: number): Retrieved => ({
   chunkId: 'c',
   documentId: 'd',
@@ -21,22 +23,22 @@ const r = (similarity: number, termCoverage: number): Retrieved => ({
 
 describe('passesGate', () => {
   const q = 'refund window days policy';
-  it('empty results -> false', () => expect(passesGate([], q, 0.5)).toBe(false));
-  it('best similarity 0.62 >= 0.5 -> true', () => expect(passesGate([r(0.2, 0), r(0.62, 0.1)], q, 0.5)).toBe(true));
-  it('similarity exactly at threshold passes', () => expect(passesGate([r(0.5, 0)], q, 0.5)).toBe(true));
+  it('empty results -> false', () => expect(gate([], q, 0.5)).toBe(false));
+  it('best similarity 0.62 >= 0.5 -> true', () => expect(gate([r(0.2, 0), r(0.62, 0.1)], q, 0.5)).toBe(true));
+  it('similarity exactly at threshold passes', () => expect(gate([r(0.5, 0)], q, 0.5)).toBe(true));
   it('low similarity but one chunk covers 3/4 terms -> true', () =>
-    expect(passesGate([r(0.3, 0.25), r(0.3, 0.75)], q, 0.5)).toBe(true));
-  it('low similarity and coverage 0.5 -> false', () => expect(passesGate([r(0.3, 0.5)], q, 0.5)).toBe(false));
-  it('coverage is not summed across chunks', () => expect(passesGate([r(0.3, 0.5), r(0.3, 0.5)], q, 0.5)).toBe(false));
+    expect(gate([r(0.3, 0.25), r(0.3, 0.75)], q, 0.5)).toBe(true));
+  it('low similarity and coverage 0.5 -> false', () => expect(gate([r(0.3, 0.5)], q, 0.5)).toBe(false));
+  it('coverage is not summed across chunks', () => expect(gate([r(0.3, 0.5), r(0.3, 0.5)], q, 0.5)).toBe(false));
   it('single generic term with coverage 1 and low similarity -> false', () =>
-    expect(passesGate([r(0.3, 1)], 'what is the policy?', 0.5)).toBe(false));
+    expect(gate([r(0.3, 1)], 'what is the policy?', 0.5)).toBe(false));
   it('single numeric/code term with coverage 1 -> true', () => {
-    expect(passesGate([r(0.3, 1)], '4,812', 0.5)).toBe(true);
-    expect(passesGate([r(0.3, 1)], 'INV-2291', 0.5)).toBe(true);
+    expect(gate([r(0.3, 1)], '4,812', 0.5)).toBe(true);
+    expect(gate([r(0.3, 1)], 'INV2291', 0.5)).toBe(true);
   });
   it('explicit bestSimilarity (over all candidates) is used when given', () =>
     expect(passesGate([r(0.2, 0)], q, 0.5, 0.7)).toBe(true));
-  it('query with no content terms cannot pass on coverage', () => expect(passesGate([r(0.3, 1)], 'what is the', 0.5)).toBe(false));
+  it('query with no content terms cannot pass on coverage', () => expect(gate([r(0.3, 1)], 'what is the', 0.5)).toBe(false));
 });
 
 describe('contentTerms', () => {

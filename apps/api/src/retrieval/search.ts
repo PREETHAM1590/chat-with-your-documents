@@ -46,6 +46,7 @@ export async function search(userId: string, q: string, deps: { embedder: Embedd
     await c.query('SET LOCAL hnsw.iterative_scan = relaxed_order');
     await c.query('SET LOCAL hnsw.ef_search = 100');
     await c.query('SET LOCAL hnsw.max_scan_tuples = 100000');
+    await c.query('SET LOCAL hnsw.scan_mem_multiplier = 4');
     const r = await c.query<Row>(
       `SELECT * FROM (
          SELECT ${COLUMNS}, c.embedding <=> $2::vector AS dist ${FROM}

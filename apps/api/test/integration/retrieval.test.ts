@@ -85,23 +85,74 @@ describe('search', () => {
     expect(res.length).toBeLessThanOrEqual(8);
   });
 
-  it('vector side still returns all of a small user chunks when another user has thousands of similar chunks', async () => {
+  it('vector side returns all of a small user chunks when another user has thousands of closer ones (HNSW forced)', async () => {
     const small = await makeUser(app);
     const big = await makeUser(app);
-    const emb = makeFakeEmbedder();
-    for (let i = 0; i < 5; i++) await uploadAndIngest(small.agent, `mine${i}.txt`, `quasar nebula pulsar mine${i}x`);
-    // Bulk-insert 300 near-identical chunks for the other user, cloned from one ingested chunk.
-    await uploadAndIngest(big.agent, 'big.txt', 'quasar nebula pulsar bigseed');
+    // Synthetic geometry (seeded PRNG): the other user's chunks sit very close to the query, the searcher's
+    // are farther, so an unfiltered ANN scan of ef_search candidates sees only the other user's rows.
+    let seed = 12345;
+    const rnd = () => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 2 ** 32) * 2 - 1;
+    const unit = (v: number[]) => {
+      const n = Math.sqrt(v.reduce((a, x) => a + x * x, 0));
+      return v.map((x) => x / n);
+    };
+    const noisy = (base: number[], sigma: number) => {
+      const g = unit(base.map(() => rnd()));
+      return unit(base.map((x, i) => x + sigma * g[i]!));
+    };
+    const q = unit(Array.from({ length: 384 }, () => rnd()));
+    const lit = (v: number[]) => `[${v.join(',')}]`;
+    const queryEmbedder = { dims: 384 as const, embedDocuments: async () => [], embedQuery: async () => q };
+
+    const mine: string[] = [];
+    for (let i = 0; i < 5; i++) {
+      const r = await uploadAndIngest(small.agent, `mine${i}.txt`, `private note number ${i}`);
+      mine.push(r.versionId);
+    }
+    await query('UPDATE chunks c SET embedding = t.e::vector FROM unnest($1::uuid[], $2::text[]) AS t(v, e) WHERE c.version_id = t.v', [
+      mine,
+      mine.map(() => lit(noisy(q, 1.2))),
+    ]);
+    const { documentId, versionId } = await uploadAndIngest(big.agent, 'big.txt', 'seed');
+    const texts = Array.from({ length: 5000 }, (_, i) => `filler ${i}`);
     await query(
-      `INSERT INTO chunks (user_id, document_id, version_id, ord, kind, heading, content, page_start, page_end, embedding)
-       SELECT c.user_id, c.document_id, c.version_id, 1000 + g, c.kind, c.heading, c.content, c.page_start, c.page_end, c.embedding
-       FROM chunks c, generate_series(1, 5000) g WHERE c.user_id = $1`,
-      [big.user.id],
+      `INSERT INTO chunks (user_id, document_id, version_id, ord, kind, content, embedding)
+       SELECT $1, $2, $3, 1000 + t.i, 'text', t.c, t.e::vector
+       FROM unnest($4::text[], $5::text[]) WITH ORDINALITY AS t(c, e, i)`,
+      [big.user.id, documentId, versionId, texts, texts.map(() => lit(noisy(q, 0.3)))],
     );
     await query('ANALYZE chunks');
-    const { results, bestSimilarity } = await search(small.user.id, 'quasar nebula pulsar', { embedder: emb });
-    expect(results.filter((x) => x.documentName.startsWith('mine'))).toHaveLength(5);
-    expect(bestSimilarity).toBeGreaterThan(0.5);
+
+    // Force the planner onto the HNSW index: drop the btree paths to the filter columns and disable seq/bitmap
+    // scans for new connections; everything is restored in finally. Otherwise the planner picks a btree and
+    // hides the defect.
+    const btrees = ['chunks_user_version_idx', 'chunks_version_idx', 'chunks_document_idx'];
+    const defs = await query<{ indexdef: string }>('SELECT indexdef FROM pg_indexes WHERE tablename = $1 AND indexname = ANY($2)', [
+      'chunks',
+      btrees,
+    ]);
+    for (const n of btrees) await query(`DROP INDEX ${n}`);
+    await query('ALTER TABLE chunks DROP CONSTRAINT chunks_version_ord_key');
+    await query('ALTER DATABASE rag_test SET enable_seqscan = off');
+    await query('ALTER DATABASE rag_test SET enable_bitmapscan = off');
+    await pool.end(); // recreate the pool so new connections pick up the settings
+    try {
+      const plan = await query<{ 'QUERY PLAN': string }>(
+        `EXPLAIN SELECT c.id FROM chunks c JOIN documents d ON d.id = c.document_id AND d.user_id = $1 AND d.current_version_id = c.version_id
+         JOIN document_versions v ON v.id = c.version_id WHERE c.user_id = $1 ORDER BY c.embedding <=> $2::vector LIMIT 30`,
+        [small.user.id, lit(q)],
+      );
+      expect(plan.map((r) => r['QUERY PLAN']).join('\n')).toContain('chunks_embedding_idx');
+
+      const { results } = await search(small.user.id, 'unrelated words', { embedder: queryEmbedder });
+      expect(results.filter((x) => x.documentName.startsWith('mine'))).toHaveLength(5);
+    } finally {
+      await query('ALTER DATABASE rag_test RESET enable_seqscan');
+      await query('ALTER DATABASE rag_test RESET enable_bitmapscan');
+      for (const d of defs) await query(d.indexdef);
+      await query('ALTER TABLE chunks ADD CONSTRAINT chunks_version_ord_key UNIQUE (version_id, ord)');
+      await pool.end();
+    }
   });
 
   it('all-stopword query does not throw', async () => {
