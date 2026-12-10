@@ -3,6 +3,7 @@ import { tokenize } from '../retrieval/terms';
 /**
  * Very light plural stemmer for overlap comparisons in the answer layer only (citation checks,
  * snippet scoring, the mock). Retrieval's `contentTerms` / coverage gate stay exact.
+ * A trailing "e" is dropped too, so "-ses" plurals match their singular ("expenses"/"expense").
  * If stemming would leave fewer than 3 chars, the word is returned unchanged.
  */
 export function stem(word: string): string {
@@ -10,8 +11,10 @@ export function stem(word: string): string {
   let s = w;
   if (w.endsWith('ies')) s = `${w.slice(0, -3)}y`;
   else if (w.endsWith('sses')) s = w.slice(0, -2);
-  else if (/(?:s|x|z|ch|sh)es$/.test(w)) s = w.slice(0, -2);
+  else if (/(?:s|x|z|ch|sh)es$/.test(w)) s = w.length - 2 < 3 ? w.slice(0, -1) : w.slice(0, -2); // "uses" -> "use"
   else if (w.endsWith('s') && !/(?:ss|us|is)$/.test(w)) s = w.slice(0, -1);
+  // "purchases" -> "purchase" and "purchase" must compare equal: drop one trailing "e" on both sides.
+  if (s.length > 3 && s.endsWith('e')) s = s.slice(0, -1);
   return s.length < 3 ? w : s;
 }
 

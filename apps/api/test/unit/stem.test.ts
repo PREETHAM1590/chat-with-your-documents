@@ -3,6 +3,17 @@ import { stem } from '../../src/answer/stem';
 
 describe('stem (overlap comparisons only)', () => {
   it.each([
+    ['purchases', 'purchase'],
+    ['expenses', 'expense'],
+    ['responses', 'response'],
+    ['licenses', 'license'],
+    ['houses', 'house'],
+    ['cases', 'case'],
+    ['uses', 'use'],
+    ['rules', 'rule'],
+  ])('%s and %s compare equal', (a, b) => expect(stem(a)).toBe(stem(b)));
+
+  it.each([
     ['refunds', 'refund'],
     ['Refund', 'refund'],
     ['policies', 'policy'],
