@@ -1,7 +1,11 @@
 import { pool } from './pool';
 import { sql as init } from './migrations/001_init';
+import { sql as indexes } from './migrations/002_indexes';
 
-export const migrations: { name: string; sql: string }[] = [{ name: '001_init', sql: init }];
+export const migrations: { name: string; sql: string }[] = [
+  { name: '001_init', sql: init },
+  { name: '002_indexes', sql: indexes },
+];
 
 const LOCK_KEY = 727_001;
 

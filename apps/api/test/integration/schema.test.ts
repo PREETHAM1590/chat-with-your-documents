@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { setupTestDb, resetDb } from '../helpers';
 import { pool, query } from '../../src/db/pool';
-import { runMigrations } from '../../src/db/migrate';
+import { migrations, runMigrations } from '../../src/db/migrate';
 
 beforeAll(async () => {
   await setupTestDb();
@@ -35,7 +35,7 @@ describe('schema', () => {
     await runMigrations();
     await runMigrations();
     const rows = await query<{ name: string }>(`SELECT name FROM schema_migrations`);
-    expect(rows).toHaveLength(1);
+    expect(rows.map((r) => r.name).sort()).toEqual(migrations.map((m) => m.name).sort());
   });
 
   it('deleting a user cascades to every table', async () => {

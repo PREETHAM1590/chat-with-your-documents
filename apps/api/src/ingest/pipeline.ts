@@ -143,32 +143,92 @@ async function insertChunks(
   }
 }
 
-/** Inserts the chunks, marks the version ready and makes it the document's current version. */
+/**
+ * Makes `versionId` the document's current version in ONE transaction, so retrieval (which
+ * joins chunks on documents.current_version_id) never sees both versions or a partial one.
+ *
+ * The document row is locked FOR UPDATE, which serialises activations of the same document.
+ * Under that lock, version NUMBERS decide: if a higher-numbered version is already current
+ * (out-of-order completion), this one is marked superseded and writes no chunks. Otherwise its
+ * chunks are inserted, it becomes ready and current, every other version's chunks are deleted
+ * and older ready versions are marked superseded. Their files are unlinked after commit.
+ * Document (or version) gone -> 'skipped', nothing written.
+ */
 export async function activateVersion(
   versionId: string,
   chunks: EmbeddedChunk[],
 ): Promise<'ready' | 'superseded' | 'skipped'> {
   const toRemove: string[] = [];
   const result = await withTx(async (c) => {
-    const r = await c.query<{ id: string; document_id: string; user_id: string }>(
-      'SELECT id, document_id, user_id FROM document_versions WHERE id = $1',
+    const owner = await c.query<{ document_id: string; user_id: string }>(
+      'SELECT document_id, user_id FROM document_versions WHERE id = $1',
       [versionId],
     );
-    const v = r.rows[0];
-    if (!v) return 'skipped' as const;
-    await insertChunks(c, v, chunks);
+    if (!owner.rows[0]) return 'skipped' as const;
+    const { document_id: documentId, user_id: userId } = owner.rows[0];
+
+    const doc = await c.query<{ current_version_id: string | null }>(
+      'SELECT current_version_id FROM documents WHERE user_id = $1 AND id = $2 FOR UPDATE',
+      [userId, documentId],
+    );
+    if (!doc.rows[0]) return 'skipped' as const;
+
+    // Re-read under the lock: a concurrent delete or activation may have changed things.
+    const self = await c.query<{ version: number; status: string; storage_path: string }>(
+      'SELECT version, status, storage_path FROM document_versions WHERE user_id = $1 AND id = $2',
+      [userId, versionId],
+    );
+    const me = self.rows[0];
+    if (!me || (me.status !== 'queued' && me.status !== 'processing')) return 'skipped' as const;
+
+    const currentId = doc.rows[0].current_version_id;
+    if (currentId) {
+      const cur = await c.query<{ version: number }>(
+        'SELECT version FROM document_versions WHERE user_id = $1 AND id = $2',
+        [userId, currentId],
+      );
+      if (cur.rows[0] && cur.rows[0].version > me.version) {
+        await c.query(
+          "UPDATE document_versions SET status = 'superseded', progress = 100 WHERE user_id = $1 AND id = $2",
+          [userId, versionId],
+        );
+        toRemove.push(me.storage_path);
+        return 'superseded' as const;
+      }
+    }
+
+    await insertChunks(c, { id: versionId, document_id: documentId, user_id: userId }, chunks);
     await c.query(
       "UPDATE document_versions SET status = 'ready', progress = 100, ready_at = now() WHERE user_id = $1 AND id = $2",
-      [v.user_id, v.id],
+      [userId, versionId],
     );
     await c.query('UPDATE documents SET current_version_id = $3 WHERE user_id = $1 AND id = $2', [
-      v.user_id,
-      v.document_id,
-      v.id,
+      userId,
+      documentId,
+      versionId,
     ]);
+    await c.query('DELETE FROM chunks WHERE user_id = $1 AND document_id = $2 AND version_id <> $3', [
+      userId,
+      documentId,
+      versionId,
+    ]);
+    const old = await c.query<{ storage_path: string }>(
+      `UPDATE document_versions SET status = 'superseded'
+        WHERE user_id = $1 AND document_id = $2 AND id <> $3 AND version < $4 AND status = 'ready'
+        RETURNING storage_path`,
+      [userId, documentId, versionId, me.version],
+    );
+    toRemove.push(...old.rows.map((r) => r.storage_path));
     return 'ready' as const;
   });
-  if (toRemove.length > 0) await removeFiles(toRemove);
+  if (toRemove.length > 0) {
+    try {
+      await removeFiles(toRemove);
+    } catch (err) {
+      // The DB is already consistent; a leftover file is only wasted disk.
+      logger.warn({ err, versionId }, 'could not remove superseded files');
+    }
+  }
   return result;
 }
 
