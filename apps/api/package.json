@@ -12,6 +12,7 @@
     "fixtures": "tsx scripts/make-fixtures.ts"
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "^1.20.0",
     "@huggingface/transformers": "^4.3.2",
     "@rag/shared": "*",
     "bcryptjs": "^3.0.3",
