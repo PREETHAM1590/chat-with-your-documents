@@ -1,10 +1,12 @@
 import { pool } from './pool';
 import { sql as init } from './migrations/001_init';
 import { sql as indexes } from './migrations/002_indexes';
+import { sql as chunksUniqueOrd } from './migrations/003_chunks_unique_ord';
 
 export const migrations: { name: string; sql: string }[] = [
   { name: '001_init', sql: init },
   { name: '002_indexes', sql: indexes },
+  { name: '003_chunks_unique_ord', sql: chunksUniqueOrd },
 ];
 
 const LOCK_KEY = 727_001;

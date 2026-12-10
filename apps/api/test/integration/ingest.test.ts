@@ -191,6 +191,15 @@ describe('handleFailedJob (worker failed handler)', () => {
     expect((await version(versionId)).status).toBe('ready');
   });
 
+  it('marks failed on a stalled job even before the last attempt', async () => {
+    const { agent } = await makeUser(app);
+    const { versionId } = await uploadOnly(agent, 'a.txt', 'some words here');
+    await handleFailedJob(job(versionId, 1), new Error('job stalled more than allowable limit'));
+    const v = await version(versionId);
+    expect(v.status).toBe('failed');
+    expect(v.error).toBe('Processing failed. Please try uploading again.');
+  });
+
   it('never throws, even if the database call fails', async () => {
     await expect(handleFailedJob(job('not-a-uuid', 3), new Error('x'))).resolves.toBeUndefined();
     await expect(handleFailedJob(undefined, new Error('x'))).resolves.toBeUndefined();

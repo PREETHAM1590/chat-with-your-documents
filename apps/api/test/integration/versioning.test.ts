@@ -123,6 +123,53 @@ describe('version activation', () => {
     expect(await query('SELECT id FROM documents WHERE id = $1', [documentId])).toHaveLength(0);
   });
 
+  it('redelivered job: version becomes ready between read and claim -> skipped, no duplicate chunks', async () => {
+    const { agent } = await makeUser(app);
+    const { documentId, versionId } = await uploadOnly(agent, 'r.txt', 'Redelivery text about the refund window.');
+    let innerCount = 0;
+    // Run B passes its status check, then run A (the original delivery) finishes before B claims.
+    const outer = await ingestVersion(versionId, {
+      embedder: makeFakeEmbedder(),
+      beforeClaim: async () => {
+        expect(await run(versionId)).toBe('ready');
+        innerCount = await chunkCount(versionId);
+      },
+    });
+    expect(innerCount).toBeGreaterThan(0);
+    expect(outer).toBe('skipped');
+    expect(await statusOf(versionId)).toBe('ready');
+    expect(await currentOf(documentId)).toBe(versionId);
+    expect(await chunkCount(versionId)).toBe(innerCount);
+    const p = await query<{ progress: number }>('SELECT progress FROM document_versions WHERE id = $1', [versionId]);
+    expect(p[0]!.progress).toBe(100);
+  });
+
+  it('chunks are unique per (version_id, ord) as a backstop', async () => {
+    const { agent } = await makeUser(app);
+    const { versionId } = await uploadAndIngest(agent, 'u.txt', 'unique ord backstop text');
+    await expect(
+      query(
+        `INSERT INTO chunks (version_id, document_id, user_id, ord, content, embedding)
+         SELECT version_id, document_id, user_id, ord, content, embedding FROM chunks WHERE version_id = $1 LIMIT 1`,
+        [versionId],
+      ),
+    ).rejects.toThrow(/duplicate key|unique/i);
+  });
+
+  it('invalid embeddings fail the version (no retry) and write nothing', async () => {
+    const { agent } = await makeUser(app);
+    const { versionId } = await uploadOnly(agent, 'bad.txt', 'some text to embed');
+    const bad: Embedder = { ...makeFakeEmbedder(), embedDocuments: async (t) => t.map(() => [NaN, ...new Array(383).fill(0)]) };
+    expect(await run(versionId, bad)).toBe('failed');
+    const short: Embedder = { ...makeFakeEmbedder(), embedDocuments: async (t) => t.map(() => [1, 0, 0]) };
+    const v2 = await uploadOnly(agent, 'bad2.txt', 'other text to embed');
+    expect(await run(v2.versionId, short)).toBe('failed');
+    const r = await query<{ status: string; error: string }>('SELECT status, error FROM document_versions WHERE id = $1', [versionId]);
+    expect(r[0]).toEqual({ status: 'failed', error: 'Processing failed. Please try uploading again.' });
+    expect(await chunkCount(versionId)).toBe(0);
+    expect(await chunkCount(v2.versionId)).toBe(0);
+  });
+
   it('activateVersion on a missing version writes nothing', async () => {
     const r = await activateVersion('00000000-0000-0000-0000-000000000000', [
       {

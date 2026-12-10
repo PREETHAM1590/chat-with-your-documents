@@ -16,9 +16,11 @@ function bucket(token: string): number {
 function vectorFor(text: string): number[] {
   const v = new Array<number>(DIMS).fill(0);
   const body = text.startsWith(QUERY_PREFIX) ? text.slice(QUERY_PREFIX.length) : text;
-  for (const tok of body.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []) v[bucket(tok)]! += 1;
+  const tokens = body.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+  // Token-less text gets a fixed non-zero vector: a zero vector makes pgvector cosine NaN.
+  for (const tok of tokens.length > 0 ? tokens : ['<empty>']) v[bucket(tok)]! += 1;
   const n = Math.sqrt(v.reduce((s, x) => s + x * x, 0));
-  return n === 0 ? v : v.map((x) => x / n);
+  return v.map((x) => x / n);
 }
 
 /**

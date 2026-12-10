@@ -15,6 +15,7 @@ import type { Parsed } from './types';
 export const SCANNED_PDF_MESSAGE = 'No text found — this looks like a scanned PDF; OCR is not supported.';
 export const NO_TEXT_MESSAGE = 'No text found in this file.';
 export const PROCESSING_FAILED_MESSAGE = 'Processing failed. Please try uploading again.';
+const EMBEDDING_DIMS = 384;
 
 export type EmbeddedChunk = Chunk & { embedding: number[] };
 export type IngestResult = 'ready' | 'failed' | 'skipped' | 'superseded';
@@ -29,13 +30,19 @@ type VersionInfo = {
   display_name: string;
 };
 
-// The worker runs outside any request, so it looks the owner up from the version id once and
-// then scopes every write by that user_id.
-async function loadVersion(versionId: string): Promise<VersionInfo | undefined> {
+// The worker runs outside any request, so the claim looks the owner up from the version id and
+// every later write is scoped by that user_id.
+//
+// Read and claim are ONE statement: only a version that still exists and is queued/processing
+// can be (re)claimed. A redelivered job (e.g. after a stall) can therefore never reset a version
+// that another delivery already made ready/current back to 'processing'.
+async function claimVersion(versionId: string): Promise<VersionInfo | undefined> {
   const rows = await query<VersionInfo>(
-    `SELECT v.id, v.user_id, v.document_id, v.status, v.mime, v.storage_path, d.display_name
-       FROM document_versions v JOIN documents d ON d.id = v.document_id AND d.user_id = v.user_id
-      WHERE v.id = $1`,
+    `UPDATE document_versions v SET status = 'processing', progress = 0, error = NULL
+       FROM documents d
+      WHERE v.id = $1 AND d.id = v.document_id AND d.user_id = v.user_id
+        AND v.status IN ('queued', 'processing')
+      RETURNING v.id, v.user_id, v.document_id, v.status, v.mime, v.storage_path, d.display_name`,
     [versionId],
   );
   return rows[0];
@@ -63,28 +70,34 @@ function parse(mime: string, buf: Buffer): Promise<Parsed> | Parsed {
   return parseText(buf.toString('utf8'));
 }
 
+export type IngestDeps = {
+  embedder?: Embedder;
+  /** Test seam: runs just before the version is claimed for processing. */
+  beforeClaim?: () => Promise<void>;
+};
+
 /**
  * Parses, chunks, embeds and activates one version. IngestErrors (bad input) mark the version
  * failed and return 'failed'; any other error is rethrown so the queue can retry it.
  */
-export async function ingestVersion(versionId: string, deps: { embedder?: Embedder } = {}): Promise<IngestResult> {
-  const v = await loadVersion(versionId);
-  // Gone (deleted) or already finished by an earlier attempt of the same job.
-  if (!v || (v.status !== 'queued' && v.status !== 'processing')) return 'skipped';
+export async function ingestVersion(versionId: string, deps: IngestDeps = {}): Promise<IngestResult> {
+  await deps.beforeClaim?.();
+  const v = await claimVersion(versionId);
+  // Gone (deleted) or already finished by another delivery of the same job.
+  if (!v) return 'skipped';
   const embedder = deps.embedder ?? (await import('../embeddings/local')).getLocalEmbedder();
 
-  await query(
-    "UPDATE document_versions SET status = 'processing', progress = 0, error = NULL WHERE user_id = $1 AND id = $2",
-    [v.user_id, v.id],
-  );
   try {
     const parsed = await parse(v.mime, await readStoredFile(v.storage_path));
     if (parsed.pageCount && parsed.emptyPages > parsed.pageCount / 2) throw new IngestError(SCANNED_PDF_MESSAGE);
-    await query('UPDATE document_versions SET page_count = $3, progress = 10 WHERE user_id = $1 AND id = $2', [
+    await query(
+      "UPDATE document_versions SET page_count = $3, progress = 10 WHERE user_id = $1 AND id = $2 AND status = 'processing'",
+      [
       v.user_id,
       v.id,
-      parsed.pageCount,
-    ]);
+        parsed.pageCount,
+      ],
+    );
 
     const chunks = chunkBlocks(parsed.blocks, { docName: v.display_name });
     if (chunks.length === 0) throw new IngestError(NO_TEXT_MESSAGE);
@@ -95,6 +108,11 @@ export async function ingestVersion(versionId: string, deps: { embedder?: Embedd
       const batch = chunks.slice(i, i + BATCH_SIZE);
       const vectors = await embedder.embedDocuments(batch.map((c) => c.embedText));
       if (vectors.length !== batch.length) throw new Error('embedder returned the wrong number of vectors');
+      // A malformed vector is deterministic, so retrying would only fail again: fail now.
+      if (!vectors.every((e) => e.length === EMBEDDING_DIMS && e.every(Number.isFinite))) {
+        logger.error({ versionId }, 'embedder returned an invalid vector');
+        throw new IngestError(PROCESSING_FAILED_MESSAGE);
+      }
       batch.forEach((c, j) => embedded.push({ ...c, embedding: vectors[j]! }));
       // One write per batch; activation sets 100.
       await setProgress(v, 20 + Math.floor((75 * embedded.length) / chunks.length));
@@ -167,6 +185,11 @@ export async function activateVersion(
     if (!owner.rows[0]) return 'skipped' as const;
     const { document_id: documentId, user_id: userId } = owner.rows[0];
 
+    // Lock order user -> document, matching a cascading user/account delete, so the two cannot
+    // deadlock. KEY SHARE only blocks deleting the user (or changing its key).
+    const user = await c.query('SELECT 1 FROM users WHERE id = $1 FOR KEY SHARE', [userId]);
+    if (user.rowCount === 0) return 'skipped' as const;
+
     const doc = await c.query<{ current_version_id: string | null }>(
       'SELECT current_version_id FROM documents WHERE user_id = $1 AND id = $2 FOR UPDATE',
       [userId, documentId],
@@ -235,14 +258,17 @@ export async function activateVersion(
 type FailedJob = { data?: { versionId?: string }; attemptsMade: number; opts: { attempts?: number } };
 
 /**
- * BullMQ `failed` handler. Only the final attempt marks the version failed (with a generic
- * message; the real error goes to the log). Never throws, so it cannot crash the worker.
+ * BullMQ `failed` handler. The final attempt, or a stall (BullMQ fails stalled jobs past the
+ * stall limit without retrying them), marks the version failed with a generic message; the
+ * real error goes to the log. Never throws, so it cannot crash the worker.
  */
 export async function handleFailedJob(job: FailedJob | undefined, err: Error): Promise<void> {
   const versionId = job?.data?.versionId;
   try {
     logger.error({ err, versionId, attemptsMade: job?.attemptsMade }, 'ingest job failed');
-    if (!job || !versionId || job.attemptsMade < (job.opts.attempts ?? 1)) return;
+    if (!job || !versionId) return;
+    const stalled = /stalled/i.test(err?.message ?? '');
+    if (!stalled && job.attemptsMade < (job.opts.attempts ?? 1)) return;
     const rows = await query<{ user_id: string }>('SELECT user_id FROM document_versions WHERE id = $1', [versionId]);
     if (rows[0]) await failVersion(rows[0].user_id, versionId, PROCESSING_FAILED_MESSAGE);
   } catch (e) {
