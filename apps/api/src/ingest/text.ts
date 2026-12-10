@@ -2,7 +2,7 @@ import type { Block, Parsed } from './types';
 
 /** Normalise line endings and drop a leading BOM. */
 export function toLines(s: string): string[] {
-  return s.replace(/^﻿/, '').replace(/\r\n?/g, '\n').split('\n');
+  return s.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').split('\n');
 }
 
 const MAX_HEADING = 80;

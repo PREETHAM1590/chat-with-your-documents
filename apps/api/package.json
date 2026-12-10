@@ -7,7 +7,8 @@
     "dev": "tsx watch --env-file-if-exists=../../.env src/server.ts",
     "build": "tsc --noEmit -p .",
     "lint": "tsc --noEmit -p .",
-    "test": "vitest run"
+    "test": "vitest run",
+    "fixtures": "tsx scripts/make-fixtures.ts"
   },
   "dependencies": {
     "@rag/shared": "*",
@@ -20,6 +21,7 @@
     "ioredis": "^6.1.1",
     "jsonwebtoken": "^9.0.3",
     "multer": "^2.5.0",
+    "pdfjs-dist": "^6.5.438",
     "pg": "^8.23.1",
     "pino": "^10.4.0",
     "pino-http": "^11.0.0",
@@ -32,8 +34,10 @@
     "@types/jsonwebtoken": "^9.0.10",
     "@types/multer": "^2.3.0",
     "@types/node": "^26.6.12",
+    "@types/pdfkit": "^0.17.7",
     "@types/pg": "^8.23.1",
     "@types/supertest": "^7.2.1",
+    "pdfkit": "^0.21.0",
     "supertest": "^7.3.2",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2",
