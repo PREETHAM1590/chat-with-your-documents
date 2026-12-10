@@ -36,3 +36,15 @@ export type DocumentDTO = {
   latest: VersionDTO;
   versions: VersionDTO[];
 };
+
+/** One cited source of an answer. `marker` is the N of [SN]; `snippet` is verbatim text chosen by the server. */
+export type CitationDTO = {
+  marker: number;
+  documentId: string;
+  documentName: string;
+  versionId: string;
+  version: number;
+  page: number | null;
+  snippet: string;
+  superseded: boolean;
+};
