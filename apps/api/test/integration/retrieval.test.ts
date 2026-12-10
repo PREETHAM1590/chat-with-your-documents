@@ -124,19 +124,31 @@ describe('search', () => {
     await query('ANALYZE chunks');
 
     // Force the planner onto the HNSW index: drop the btree paths to the filter columns and disable seq/bitmap
-    // scans for new connections; everything is restored in finally. Otherwise the planner picks a btree and
-    // hides the defect.
-    const btrees = ['chunks_user_version_idx', 'chunks_version_idx', 'chunks_document_idx'];
-    const defs = await query<{ indexdef: string }>('SELECT indexdef FROM pg_indexes WHERE tablename = $1 AND indexname = ANY($2)', [
-      'chunks',
-      btrees,
-    ]);
-    for (const n of btrees) await query(`DROP INDEX ${n}`);
-    await query('ALTER TABLE chunks DROP CONSTRAINT chunks_version_ord_key');
-    await query('ALTER DATABASE rag_test SET enable_seqscan = off');
-    await query('ALTER DATABASE rag_test SET enable_bitmapscan = off');
-    await pool.end(); // recreate the pool so new connections pick up the settings
+    // scans for new connections. Otherwise the planner picks a btree and hides the defect. Everything is
+    // restored in finally (each step independently), and setupTestDb repairs it if the process is killed.
+    expect((await query<{ d: string }>('SELECT current_database() AS d'))[0]!.d).toBe('rag_test');
+    const restoreSteps: (() => Promise<unknown>)[] = [
+      () => query('ALTER DATABASE rag_test RESET enable_seqscan'),
+      () => query('ALTER DATABASE rag_test RESET enable_bitmapscan'),
+      () => query('CREATE INDEX IF NOT EXISTS chunks_user_version_idx ON chunks (user_id, version_id)'),
+      () => query('CREATE INDEX IF NOT EXISTS chunks_version_idx ON chunks (version_id)'),
+      () => query('CREATE INDEX IF NOT EXISTS chunks_document_idx ON chunks (document_id)'),
+      () =>
+        query(`DO $$ BEGIN
+          IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chunks_version_ord_key') THEN
+            ALTER TABLE chunks ADD CONSTRAINT chunks_version_ord_key UNIQUE (version_id, ord);
+          END IF;
+        END $$`),
+    ];
     try {
+      for (const n of ['chunks_user_version_idx', 'chunks_version_idx', 'chunks_document_idx']) {
+        await query(`DROP INDEX IF EXISTS ${n}`);
+      }
+      await query('ALTER TABLE chunks DROP CONSTRAINT IF EXISTS chunks_version_ord_key');
+      await query('ALTER DATABASE rag_test SET enable_seqscan = off');
+      await query('ALTER DATABASE rag_test SET enable_bitmapscan = off');
+      await pool.end(); // recreate the pool so new connections pick up the settings
+
       const plan = await query<{ 'QUERY PLAN': string }>(
         `EXPLAIN SELECT c.id FROM chunks c JOIN documents d ON d.id = c.document_id AND d.user_id = $1 AND d.current_version_id = c.version_id
          JOIN document_versions v ON v.id = c.version_id WHERE c.user_id = $1 ORDER BY c.embedding <=> $2::vector LIMIT 30`,
@@ -147,11 +159,16 @@ describe('search', () => {
       const { results } = await search(small.user.id, 'unrelated words', { embedder: queryEmbedder });
       expect(results.filter((x) => x.documentName.startsWith('mine'))).toHaveLength(5);
     } finally {
-      await query('ALTER DATABASE rag_test RESET enable_seqscan');
-      await query('ALTER DATABASE rag_test RESET enable_bitmapscan');
-      for (const d of defs) await query(d.indexdef);
-      await query('ALTER TABLE chunks ADD CONSTRAINT chunks_version_ord_key UNIQUE (version_id, ord)');
+      const errors: unknown[] = [];
+      for (const step of restoreSteps) {
+        try {
+          await step();
+        } catch (e) {
+          errors.push(e);
+        }
+      }
       await pool.end();
+      if (errors.length > 0) throw new AggregateError(errors, 'failed to restore rag_test');
     }
   });
 

@@ -27,6 +27,31 @@ export async function setupTestDb(): Promise<void> {
   }
   const { runMigrations } = await import('../src/db/migrate');
   await runMigrations();
+  await repairTestDb();
+}
+
+/**
+ * Idempotent self-heal for tests that temporarily alter rag_test (e.g. the forced-HNSW retrieval test):
+ * a killed run must not leave the DB without its indexes/constraint or with planner settings changed.
+ */
+async function repairTestDb(): Promise<void> {
+  const admin = new pg.Client({ connectionString: ADMIN_URL });
+  await admin.connect();
+  try {
+    await admin.query(`ALTER DATABASE ${TEST_DB} RESET enable_seqscan`);
+    await admin.query(`ALTER DATABASE ${TEST_DB} RESET enable_bitmapscan`);
+  } finally {
+    await admin.end();
+  }
+  const { pool } = await import('../src/db/pool');
+  await pool.query('CREATE INDEX IF NOT EXISTS chunks_user_version_idx ON chunks (user_id, version_id)');
+  await pool.query('CREATE INDEX IF NOT EXISTS chunks_version_idx ON chunks (version_id)');
+  await pool.query('CREATE INDEX IF NOT EXISTS chunks_document_idx ON chunks (document_id)');
+  await pool.query(`DO $$ BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chunks_version_ord_key') THEN
+      ALTER TABLE chunks ADD CONSTRAINT chunks_version_ord_key UNIQUE (version_id, ord);
+    END IF;
+  END $$`);
 }
 
 /** Truncates all data tables (keeps schema and schema_migrations). */
