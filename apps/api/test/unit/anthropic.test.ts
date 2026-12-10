@@ -70,7 +70,9 @@ describe('AnthropicLlm', () => {
     await new AnthropicLlm(KEY, 'my-model', client).stream(input, () => {}, ac.signal);
     expect(calls).toHaveLength(1);
     const { body, opts } = calls[0]!;
-    const p = buildPrompt(input);
+    const sent = (body.messages as { content: string }[])[0]!.content;
+    const nonce = sent.match(/<source-([0-9a-f]{8}) /)![1]!;
+    const p = buildPrompt(input, { nonce });
     expect(body.model).toBe('my-model');
     expect(body.max_tokens).toBe(1024);
     expect(body.system).toBe(p.system);
