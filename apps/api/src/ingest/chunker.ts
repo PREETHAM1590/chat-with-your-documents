@@ -17,7 +17,22 @@ export const estimateTokens = (s: string): number => Math.ceil(s.length / 4);
 /** A sentence-sized piece of prose. `sep` is what joins it to the previous unit. */
 type Unit = { text: string; page: number | null; sep: string; overlap: boolean };
 
-/** Split text into pieces no longer than `max`: sentences first, whitespace as fallback. */
+/** Hard-split a string into code-point-safe slices of at most `max` UTF-16 units. */
+function hardSplit(text: string, max: number): string[] {
+  const out: string[] = [];
+  let cur = '';
+  for (const ch of text) {
+    if (cur.length + ch.length > max) {
+      out.push(cur);
+      cur = '';
+    }
+    cur += ch;
+  }
+  if (cur) out.push(cur);
+  return out;
+}
+
+/** Split text into pieces no longer than `max`: sentences, then whitespace (separators kept), then hard split. */
 function splitProse(text: string, max: number): string[] {
   const out: string[] = [];
   for (const sentence of text.split(/(?<=[.!?])\s+/)) {
@@ -25,14 +40,29 @@ function splitProse(text: string, max: number): string[] {
       if (sentence) out.push(sentence);
       continue;
     }
+    // Alternating [word, separator, word, ...]; original separators (e.g. newlines) are preserved.
+    const parts = sentence.split(/(\s+)/);
     let cur = '';
-    for (const word of sentence.split(/\s+/)) {
-      if (cur && cur.length + 1 + word.length > max) {
+    let pending = '';
+    for (let i = 0; i < parts.length; i += 2) {
+      const word = parts[i]!;
+      const sep = i === 0 ? '' : parts[i - 1]!;
+      if (!word) continue;
+      if (cur && cur.length + sep.length + word.length > max) {
         out.push(cur);
-        cur = word;
+        cur = '';
+        pending = '';
       } else {
-        cur = cur ? `${cur} ${word}` : word;
+        pending = cur ? sep : '';
       }
+      if (word.length > max) {
+        if (cur) out.push(cur);
+        const slices = hardSplit(word, max);
+        out.push(...slices.slice(0, -1));
+        cur = slices[slices.length - 1]!;
+        continue;
+      }
+      cur = cur ? cur + pending + word : word;
     }
     if (cur) out.push(cur);
   }
@@ -115,16 +145,19 @@ export function chunkBlocks(blocks: Block[], opts: ChunkOptions): Chunk[] {
     if (block.kind === 'paragraph') {
       const pieces = splitProse(block.text.trim(), targetChars);
       pieces.forEach((text, i) => {
-        const sep = buf.length === 0 ? '' : i === 0 ? '\n\n' : ' ';
-        if (buf.length > 0 && bufLen + sep.length + text.length > targetChars) {
+        const joiner = i === 0 ? '\n\n' : ' ';
+        const fits = () => bufLen + (buf.length ? joiner.length : 0) + text.length <= targetChars;
+        if (buf.length > 0 && !fits()) {
           flush(true);
-          const sep2 = buf.length === 0 ? '' : i === 0 ? '\n\n' : ' ';
-          buf.push({ text, page: block.page, sep: sep2, overlap: false });
-          bufLen += sep2.length + text.length;
-        } else {
-          buf.push({ text, page: block.page, sep, overlap: false });
-          bufLen += sep.length + text.length;
+          // Drop the overlap seed if it would push this chunk past target.
+          if (buf.length > 0 && !fits()) {
+            buf = [];
+            bufLen = 0;
+          }
         }
+        const sep = buf.length === 0 ? '' : joiner;
+        buf.push({ text, page: block.page, sep, overlap: false });
+        bufLen += sep.length + text.length;
       });
       continue;
     }

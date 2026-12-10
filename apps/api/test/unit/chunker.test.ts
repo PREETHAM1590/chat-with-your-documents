@@ -91,6 +91,84 @@ describe('chunkBlocks', () => {
     for (const c of chunks) expect(c.content.length).toBeLessThanOrEqual(400);
   });
 
+  it('hard-splits a token longer than target', () => {
+    const blob = 'a1B2'.repeat(1250); // 5000 chars, no whitespace
+    const chunks = chunkBlocks([{ kind: 'paragraph', text: blob, page: 1 }], {
+      docName: 'd',
+      targetTokens: 100,
+    });
+    expect(chunks.length).toBeGreaterThan(5);
+    for (const c of chunks) expect(c.content.length).toBeLessThanOrEqual(400 + 8);
+    expect(chunks.map((c) => c.content).join('')).toBe(blob);
+  });
+
+  it('does not break surrogate pairs when hard-splitting', () => {
+    const blob = '😀'.repeat(600);
+    const chunks = chunkBlocks([{ kind: 'paragraph', text: blob, page: 1 }], {
+      docName: 'd',
+      targetTokens: 100,
+    });
+    for (const c of chunks) expect(c.content).toMatch(/^(?:😀)+$/u);
+  });
+
+  it('preserves newlines in oversized unpunctuated text', () => {
+    const text = Array.from({ length: 80 }, (_, i) => `- bullet ${i} here`).join('\n');
+    const chunks = chunkBlocks([{ kind: 'paragraph', text, page: 1 }], {
+      docName: 'd',
+      targetTokens: 100,
+    });
+    expect(chunks.length).toBeGreaterThan(1);
+    expect(chunks.some((c) => c.content.includes('\n- bullet'))).toBe(true);
+  });
+
+  it('never exceeds target even with overlap seed', () => {
+    const chunks = chunkBlocks([{ kind: 'paragraph', text: prose(1, 200), page: 1 }], {
+      docName: 'd',
+      targetTokens: 100,
+    });
+    for (const c of chunks) expect(c.content.length).toBeLessThanOrEqual(400);
+  });
+
+  it('loses no words on mixed input', () => {
+    const blocks: Block[] = [
+      { kind: 'heading', text: 'H', level: 1, page: 1 },
+      { kind: 'paragraph', text: prose(1, 30), page: 1 },
+      { kind: 'paragraph', text: Array.from({ length: 150 }, (_, i) => `tok${i}`).join(' '), page: 2 },
+      { kind: 'paragraph', text: 'x'.repeat(900), page: 2 },
+      { kind: 'heading', text: 'H2', level: 2, page: 3 },
+      { kind: 'heading', text: 'H3', level: 2, page: 3 },
+      { kind: 'paragraph', text: prose(31, 40), page: 3 },
+    ];
+    const chunks = chunkBlocks(blocks, { docName: 'd', targetTokens: 100 });
+    expect(chunks.every((c) => c.content.trim().length > 0)).toBe(true);
+    const all = chunks.map((c) => c.content).join('\n');
+    for (let i = 1; i <= 40; i++) expect(all).toContain(sentence(i));
+    for (let i = 0; i < 150; i++) expect(all).toContain(`tok${i}`);
+    expect(all.replace(/[^x]/g, '').length).toBeGreaterThanOrEqual(900);
+  });
+
+  it('emits a header-only chunk for a zero-row table', () => {
+    const chunks = chunkBlocks(
+      [{ kind: 'table', header: ['A', 'B'], rows: [], page: 2, pageEnd: 2 }],
+      { docName: 'd' },
+    );
+    expect(chunks).toHaveLength(1);
+    expect(chunks[0]!.content).toBe('| A | B |\n|---|---|');
+  });
+
+  it('emits no empty chunk for consecutive headings', () => {
+    const chunks = chunkBlocks(
+      [
+        { kind: 'heading', text: 'A', level: 1, page: 1 },
+        { kind: 'heading', text: 'B', level: 2, page: 1 },
+        { kind: 'paragraph', text: 'Body.', page: 1 },
+      ],
+      { docName: 'd' },
+    );
+    expect(chunks).toHaveLength(1);
+    expect(chunks[0]!.heading).toBe('B');
+  });
+
   it('does not extend pageStart backwards for overlap text', () => {
     const blocks: Block[] = [
       { kind: 'paragraph', text: prose(1, 20), page: 1 },
