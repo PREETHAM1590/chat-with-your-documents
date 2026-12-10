@@ -1,6 +1,6 @@
 import { createReadStream } from 'node:fs';
 import type { ReadStream } from 'node:fs';
-import { mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { config } from '../config';
@@ -17,6 +17,10 @@ export async function saveFile(userId: string, buf: Buffer): Promise<string> {
 
 export function readFileStream(rel: string): ReadStream {
   return createReadStream(abs(rel));
+}
+
+export async function readStoredFile(rel: string): Promise<Buffer> {
+  return readFile(abs(rel));
 }
 
 export async function removeFiles(paths: string[]): Promise<void> {
