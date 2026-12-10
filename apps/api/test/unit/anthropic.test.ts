@@ -107,7 +107,10 @@ describe('AnthropicLlm', () => {
     await expect(new AnthropicLlm(KEY, 'm', client).stream(input, () => {}, ac.signal)).rejects.toBe(abortErr);
   });
 
-  it('without an injected client, constructs the real SDK client (no request made)', () => {
-    expect(() => new AnthropicLlm(KEY, 'm')).not.toThrow();
+  it('without an injected client, builds the real SDK client for interactive use: 1 retry, 30 s timeout', () => {
+    const llm = new AnthropicLlm(KEY, 'm');
+    const real = (llm as unknown as { client: { maxRetries: number; timeout: number } }).client;
+    expect(real.maxRetries).toBe(1);
+    expect(real.timeout).toBe(30_000);
   });
 });

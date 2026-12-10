@@ -3,6 +3,8 @@ import { LlmUnavailableError, type LlmClient, type LlmFailureKind, type PromptIn
 import { buildPrompt } from './prompt';
 
 export const MAX_TOKENS = 1024;
+/** Interactive chat: fail fast rather than keep the user waiting through long retries. */
+export const CLIENT_OPTIONS = { maxRetries: 1, timeout: 30_000 } as const;
 
 export type StreamBody = {
   model: string;
@@ -53,7 +55,7 @@ export class AnthropicLlm implements LlmClient {
     private readonly model: string,
     client?: MessagesClient,
   ) {
-    this.client = client ?? new Anthropic({ apiKey, timeout: 60_000 });
+    this.client = client ?? new Anthropic({ apiKey, ...CLIENT_OPTIONS });
   }
 
   async stream(input: PromptInput, onToken: (t: string) => void, signal?: AbortSignal): Promise<string> {
