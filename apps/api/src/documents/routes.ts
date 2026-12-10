@@ -1,0 +1,98 @@
+import { Router } from 'express';
+import type { Request, RequestHandler, Response } from 'express';
+import multer from 'multer';
+import { createHash } from 'node:crypto';
+import { config } from '../config';
+import { AppError, notFound } from '../lib/errors';
+import { nameKey, sanitizeDisplayName } from '../lib/sanitize';
+import { requireAuth } from '../auth/middleware';
+import { detectFileType, MIME } from './validate';
+import { readFileStream, removeFiles, saveFile } from './storage';
+import { createUpload, getCurrentFile, getDocument, listDocuments } from './repo';
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export function documentsRouter(deps: { enqueue: (versionId: string) => Promise<void>; uploadLimiter?: RequestHandler }): Router {
+  const r = Router();
+  const upload = multer({
+    storage: multer.memoryStorage(),
+    limits: { fileSize: config.maxUploadBytes, files: 1 },
+    defParamCharset: 'utf8',
+  }).single('file');
+  const limiter: RequestHandler = deps.uploadLimiter ?? ((_q, _s, next) => next());
+
+  const parseUpload: RequestHandler = (req, res, next) => {
+    upload(req, res, (err: unknown) => {
+      if (!err) return next();
+      if (err instanceof multer.MulterError) {
+        if (err.code === 'LIMIT_FILE_SIZE') {
+          return next(new AppError(413, 'PAYLOAD_TOO_LARGE', `File too large. Maximum is ${Math.floor(config.maxUploadBytes / 1024 / 1024)} MB.`));
+        }
+        return next(new AppError(400, 'BAD_UPLOAD', 'Invalid upload. Send one file in the "file" field.'));
+      }
+      next(err);
+    });
+  };
+
+  r.use(requireAuth);
+
+  const handleUpload = async (req: Request, res: Response, targetId?: string) => {
+    const userId = req.userId!;
+    if (targetId !== undefined && !UUID.test(targetId)) throw notFound('Document');
+    const f = req.file;
+    if (!f) throw new AppError(400, 'NO_FILE', 'No file uploaded. Use the "file" field.');
+    const displayName = sanitizeDisplayName(f.originalname);
+    const type = detectFileType(displayName, f.buffer);
+    const sha256 = createHash('sha256').update(f.buffer).digest('hex');
+    const storagePath = await saveFile(userId, f.buffer);
+    let result;
+    try {
+      result = await createUpload(
+        userId,
+        { displayName, nameKey: nameKey(displayName), mime: MIME[type], sizeBytes: f.buffer.length, sha256, storagePath },
+        targetId,
+      );
+    } catch (err) {
+      await removeFiles([storagePath]);
+      throw err;
+    }
+    if (result.unchanged) {
+      await removeFiles([storagePath]);
+    } else {
+      await deps.enqueue(result.versionId);
+    }
+    const document = await getDocument(userId, result.documentId);
+    res.status(202).json({ document, unchanged: result.unchanged });
+  };
+
+  r.post('/', limiter, parseUpload, async (req, res) => handleUpload(req, res));
+  r.post('/:id/versions', limiter, parseUpload, async (req, res) => handleUpload(req, res, String(req.params.id)));
+
+  r.get('/', async (req, res) => {
+    res.json({ documents: await listDocuments(req.userId!) });
+  });
+
+  r.get('/:id', async (req, res) => {
+    const id = String(req.params.id);
+    const document = UUID.test(id) ? await getDocument(req.userId!, id) : null;
+    if (!document) throw notFound('Document');
+    res.json({ document });
+  });
+
+  r.get('/:id/file', async (req, res) => {
+    const id = String(req.params.id);
+    const file = UUID.test(id) ? await getCurrentFile(req.userId!, id) : null;
+    if (!file) throw notFound('Document');
+    const stream = readFileStream(file.path);
+    stream.on('error', () => {
+      if (!res.headersSent) res.status(404).json({ error: { code: 'not_found', message: 'File not found' } });
+      else res.destroy();
+    });
+    res.setHeader('Content-Type', file.mime);
+    res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(file.name).replace(/['()*]/g, (c) => '%' + c.charCodeAt(0).toString(16).toUpperCase())}`);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    stream.pipe(res);
+  });
+
+  return r;
+}

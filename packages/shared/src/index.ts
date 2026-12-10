@@ -15,3 +15,24 @@ export const LoginSchema = z.object({
 export type SignupInput = z.infer<typeof SignupSchema>;
 export type LoginInput = z.infer<typeof LoginSchema>;
 export type UserDTO = { id: string; email: string; createdAt: string };
+
+export type VersionStatus = 'queued' | 'processing' | 'ready' | 'failed' | 'superseded';
+export type VersionDTO = {
+  id: string;
+  version: number;
+  status: VersionStatus;
+  progress: number;
+  error: string | null;
+  sizeBytes: number;
+  pageCount: number | null;
+  createdAt: string;
+  readyAt: string | null;
+};
+export type DocumentDTO = {
+  id: string;
+  name: string;
+  createdAt: string;
+  current: VersionDTO | null;
+  latest: VersionDTO;
+  versions: VersionDTO[];
+};

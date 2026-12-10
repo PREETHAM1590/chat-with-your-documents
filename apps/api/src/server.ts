@@ -2,6 +2,7 @@ import { config } from './config';
 import { logger } from './lib/logger';
 import { runMigrations } from './db/migrate';
 import { createApp } from './app';
+import { enqueueIngest } from './queue/queue';
 import type { AppDeps } from './app';
 
 // Real llm/embedder/queue are wired in by later tasks.
@@ -14,7 +15,7 @@ async function main(): Promise<void> {
   const deps: AppDeps = {
     llm: { name: 'mock', stream: notWired('llm') as never },
     embedder: { dims: 384, embedDocuments: notWired('embedder') as never, embedQuery: notWired('embedder') as never },
-    enqueue: async () => notWired('queue')(),
+    enqueue: enqueueIngest,
   };
   createApp(deps).listen(config.port, () => logger.info({ port: config.port }, 'api listening'));
 }

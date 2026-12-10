@@ -8,6 +8,7 @@ import { logger as defaultLogger } from './lib/logger';
 import { errorHandler } from './lib/errors';
 import { makeLimiter } from './lib/rateLimit';
 import { authRouter } from './auth/routes';
+import { documentsRouter } from './documents/routes';
 import type { LlmClient } from './answer/llm';
 import type { Embedder } from './embeddings/index';
 
@@ -36,6 +37,12 @@ export function createApp(deps: AppDeps): Express {
 
   const authLimiter = limitsOn ? makeLimiter({ name: 'auth', windowMs: 60_000, limit: 10 }) : undefined;
   app.use('/api/auth', authRouter(authLimiter));
+
+  // Keyed on req.userId, so it only works after requireAuth (the router applies it per upload route).
+  const uploadLimiter = limitsOn
+    ? makeLimiter({ name: 'upload', windowMs: 3_600_000, limit: 20, keyFn: (req) => req.userId ?? 'anon' })
+    : undefined;
+  app.use('/api/documents', documentsRouter({ enqueue: deps.enqueue, uploadLimiter }));
 
   app.use(errorHandler);
   return app;
