@@ -164,6 +164,38 @@ describe('POST /api/chat', () => {
     expect(conv.body.messages).toHaveLength(4);
   });
 
+  it('an unrelated short follow-up is refused instead of riding on the previous topic', async () => {
+    const u = await makeUser(app);
+    await uploadAndIngest(u.agent, 'warranty.txt', WARRANTY);
+    const first = events((await ask(u.agent, { question: 'What is the Falcon X200 warranty period?' })).text);
+    const conversationId = of(first, 'meta')[0]!.conversationId;
+    // A model that would cite the old topic for anything: the gate must keep it from being asked.
+    llmImpl = async (_i, onToken) => {
+      onToken('The warranty is 24 months [S1].');
+      return 'The warranty is 24 months [S1].';
+    };
+    streamSpy.mockClear();
+    const es = events((await ask(u.agent, { conversationId, question: 'and the weather?' })).text);
+    expect(of(es, 'token').map((t) => t.text).join('')).toBe(REFUSAL_TEXT);
+    expect(of(es, 'citations')).toHaveLength(0);
+    expect(es.at(-1)).toEqual({ type: 'done', refused: true });
+    expect(streamSpy).not.toHaveBeenCalled();
+  });
+
+  it('sends SSE heartbeat comments while the model is slow', async () => {
+    const slow = createApp({ llm, embedder: makeFakeEmbedder(), enqueue: vi.fn(async () => {}), rateLimit: false, chatHeartbeatMs: 40 });
+    const u = await makeUser(slow);
+    await uploadAndIngest(u.agent, 'warranty.txt', WARRANTY);
+    llmImpl = async (i, t, s) => {
+      await new Promise((r) => setTimeout(r, 250));
+      return mock.stream(i, t, s);
+    };
+    const res = await u.agent.post('/api/chat').send({ question: 'What is the Falcon X200 warranty period?' }).buffer(true);
+    expect((res.text.match(/^: ping$/gm) ?? []).length).toBeGreaterThanOrEqual(2);
+    const es = events(res.text);
+    expect(es.at(-1)).toEqual({ type: 'done', refused: false });
+  });
+
   it('client disconnect aborts the model and stores no assistant message', async () => {
     const u = await makeUser(app);
     await uploadAndIngest(u.agent, 'warranty.txt', WARRANTY);

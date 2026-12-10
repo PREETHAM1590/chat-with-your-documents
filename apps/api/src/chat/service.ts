@@ -10,7 +10,8 @@ import { logger } from '../lib/logger';
 import { passesGate } from '../retrieval/gate';
 import { search } from '../retrieval/search';
 import { contentTerms } from '../retrieval/terms';
-import { createConversation, findConversation, insertUserMessage, lastUserQuestion, recentHistory, saveAssistantMessage } from './repo';
+import { stemOverlap } from '../answer/stem';
+import { createConversationWithMessage, findConversation, insertUserMessage, lastUserQuestion, recentHistory, saveAssistantMessage } from './repo';
 
 export const TITLE_MAX = 80;
 /** A question with fewer content terms than this is treated as a follow-up and searched together with the previous one. */
@@ -41,20 +42,25 @@ export async function answerQuestion(
     conversationId = conv.id;
     previousQuestion = await lastUserQuestion(userId, conv.id);
     history = await recentHistory(userId, conv.id, HISTORY_TURNS * 2);
+    await insertUserMessage(userId, conversationId, question);
   } else {
-    conversationId = (await createConversation(userId, question.slice(0, TITLE_MAX))).id;
+    conversationId = (await createConversationWithMessage(userId, question.slice(0, TITLE_MAX), question)).conversationId;
   }
-  await insertUserMessage(userId, conversationId, question);
 
   const messageId = randomUUID();
   emit({ type: 'meta', conversationId, messageId });
 
-  const retrievalQuery =
-    previousQuestion !== null && contentTerms(question).length < FOLLOW_UP_TERMS ? `${previousQuestion} ${question}` : question;
+  const ownTerms = contentTerms(question);
+  const followUp = previousQuestion !== null && ownTerms.length < FOLLOW_UP_TERMS;
+  const retrievalQuery = followUp ? `${previousQuestion} ${question}` : question;
   const { results, bestSimilarity } = await search(userId, retrievalQuery, { embedder: deps.embedder });
   if (deps.signal?.aborted) return;
 
-  if (!passesGate(results, retrievalQuery, deps.minSimilarity, bestSimilarity)) {
+  // A short follow-up is searched together with the previous question, which could let the old topic carry
+  // an unrelated new one ("and the weather?"). So the follow-up's own words must also appear in the sources.
+  const ownTermsGrounded =
+    !followUp || ownTerms.length === 0 || results.some((r) => stemOverlap(ownTerms, `${r.heading ?? ''} ${r.content}`) > 0);
+  if (!ownTermsGrounded || !passesGate(results, retrievalQuery, deps.minSimilarity, bestSimilarity)) {
     await saveAssistantMessage(userId, { id: messageId, conversationId, content: REFUSAL_TEXT, refused: true, citations: [] });
     emit({ type: 'token', text: REFUSAL_TEXT });
     emit({ type: 'done', refused: true });

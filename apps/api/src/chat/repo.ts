@@ -4,12 +4,18 @@ import { query, withTx } from '../db/pool';
 type ConvRow = { id: string; title: string; created_at: Date };
 const toConv = (r: ConvRow): ConversationDTO => ({ id: r.id, title: r.title, createdAt: r.created_at.toISOString() });
 
-export async function createConversation(userId: string, title: string): Promise<ConversationDTO> {
-  const rows = await query<ConvRow>(
-    'INSERT INTO conversations (user_id, title) VALUES ($1, $2) RETURNING id, title, created_at',
-    [userId, title],
-  );
-  return toConv(rows[0]!);
+/** Creates a conversation and its first user message in one transaction. */
+export async function createConversationWithMessage(
+  userId: string,
+  title: string,
+  content: string,
+): Promise<{ conversationId: string }> {
+  return withTx(async (c) => {
+    const r = await c.query<{ id: string }>('INSERT INTO conversations (user_id, title) VALUES ($1, $2) RETURNING id', [userId, title]);
+    const conversationId = r.rows[0]!.id;
+    await c.query(`INSERT INTO messages (conversation_id, user_id, role, content) VALUES ($2, $1, 'user', $3)`, [userId, conversationId, content]);
+    return { conversationId };
+  });
 }
 
 /** The user's conversation, or null if it does not exist or belongs to someone else. */

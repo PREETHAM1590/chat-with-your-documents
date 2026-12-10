@@ -1,22 +1,22 @@
 import { Router } from 'express';
 import type { RequestHandler, Response } from 'express';
-import { ChatRequestSchema } from '@rag/shared';
+import { ChatRequestSchema, LLM_UNAVAILABLE_MESSAGE } from '@rag/shared';
 import type { SseEvent } from '@rag/shared';
 import { requireAuth } from '../auth/middleware';
 import { config } from '../config';
 import type { LlmClient } from '../answer/llm';
 import type { Embedder } from '../embeddings/index';
-import { LLM_UNAVAILABLE_MESSAGE } from '@rag/shared';
 import { notFound } from '../lib/errors';
 import { logger } from '../lib/logger';
 import { parseBody } from '../lib/validate';
 import { deleteConversation, getConversation, listConversations } from './repo';
 import { answerQuestion } from './service';
 
+const HEARTBEAT_MS = 15_000;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** Public meta + authenticated chat and conversation routes. Mount at `/api`. */
-export function chatRouter(deps: { llm: LlmClient; embedder: Embedder; chatLimiter?: RequestHandler }): Router {
+export function chatRouter(deps: { llm: LlmClient; embedder: Embedder; chatLimiter?: RequestHandler; heartbeatMs?: number }): Router {
   const r = Router();
   const limiter: RequestHandler = deps.chatLimiter ?? ((_q, _s, next) => next());
 
@@ -32,16 +32,22 @@ export function chatRouter(deps: { llm: LlmClient; embedder: Embedder; chatLimit
     });
 
     let started = false;
+    let beat: NodeJS.Timeout | undefined;
     const emit = (e: SseEvent) => {
       if (res.destroyed || res.writableEnded) return;
       if (!started) {
         started = true;
         startStream(res);
+        // SSE comment line: keeps proxies from closing an idle stream while the model thinks.
+        beat = setInterval(() => {
+          if (!res.destroyed && !res.writableEnded) res.write(': ping\n\n');
+        }, deps.heartbeatMs ?? HEARTBEAT_MS);
       }
       res.write(`data: ${JSON.stringify(e)}\n\n`);
       (res as Response & { flush?: () => void }).flush?.();
     };
 
+    res.on('close', () => clearInterval(beat));
     try {
       await answerQuestion(req.userId!, body, emit, {
         llm: deps.llm,
@@ -57,6 +63,7 @@ export function chatRouter(deps: { llm: LlmClient; embedder: Embedder; chatLimit
         emit({ type: 'error', message: LLM_UNAVAILABLE_MESSAGE });
       }
     }
+    clearInterval(beat);
     if (started) res.end();
   });
 

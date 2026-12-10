@@ -19,6 +19,8 @@ export type AppDeps = {
   enqueue: (versionId: string) => Promise<void>;
   /** Set false (only honoured when NODE_ENV=test) to skip rate limiting. */
   rateLimit?: boolean;
+  /** Test hook: SSE heartbeat interval (default 15 s). */
+  chatHeartbeatMs?: number;
   /** Test hook: capture log output. */
   logger?: import('pino').Logger;
 };
@@ -48,7 +50,7 @@ export function createApp(deps: AppDeps): Express {
   const chatLimiter = limitsOn
     ? makeLimiter({ name: 'chat', windowMs: 60_000, limit: 30, keyFn: (req) => req.userId ?? 'anon' })
     : undefined;
-  app.use('/api', chatRouter({ llm: deps.llm, embedder: deps.embedder, chatLimiter }));
+  app.use('/api', chatRouter({ llm: deps.llm, embedder: deps.embedder, chatLimiter, heartbeatMs: deps.chatHeartbeatMs }));
 
   app.use(errorHandler);
   return app;
