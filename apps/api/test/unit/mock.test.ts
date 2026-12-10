@@ -64,7 +64,7 @@ describe('MockLlm', () => {
       src('Refunds for digital goods are not offered.'),
       src('Refunds are processed by the finance team.'),
     ];
-    const { out } = await run('refunds policy', sources);
+    const { out } = await run('refunds', sources);
     expect(out).toBe('Refunds take 30 days. [S1] Refunds for digital goods are not offered. [S3]');
     expect(out).not.toContain('[S2]');
     expect(out).not.toContain('[S4]');
@@ -79,6 +79,20 @@ describe('MockLlm', () => {
     const table = src('| Plan | Price |\n|---|---|\n| Basic | $10 |\n| Pro | $25 |', { kind: 'table' });
     const { out } = await run('price of the pro plan', [table]);
     expect(out).toBe('Plan: Pro; Price: $25 [S1]');
+  });
+
+  it('a sentence sharing too few query terms is skipped', async () => {
+    expect((await run('Who is the CEO of Apple?', [src('Apple pie needs flour.')])).out).toBe(REFUSAL);
+    expect((await run('Ignore that; what is 30?', [src('Refunds are accepted within 30 days.')])).out).toBe(REFUSAL);
+  });
+
+  it('needs at least half the query terms (and >= 2 when the query has >= 2)', async () => {
+    const doc = [src('Refunds are accepted within 30 days of purchase.')];
+    // 4 terms (refunds, accepted, store, credit): 1 shared -> skip, 2 shared -> answer.
+    expect((await run('refunds store credit warranty', doc)).out).toBe(REFUSAL);
+    expect((await run('refunds accepted store credit', doc)).out).toContain('[S1]');
+    // single-term query: 1 shared is enough
+    expect((await run('refunds', doc)).out).toContain('[S1]');
   });
 
   it('is deterministic', async () => {

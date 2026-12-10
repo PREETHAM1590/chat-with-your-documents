@@ -32,10 +32,19 @@ function candidates(r: Retrieved): string[] {
   return splitSentences(r.content);
 }
 
-/** Highest query-term overlap; must share at least one content term. Ties go to the earlier one. */
+/**
+ * Query terms a statement must share to be used: at least half of them, and at least 2 when the
+ * query has 2 or more (one shared word such as "Apple" in "Who is the CEO of Apple?" is not enough).
+ */
+export function minSharedTerms(termCount: number): number {
+  return termCount <= 1 ? termCount : Math.max(2, Math.ceil(termCount / 2));
+}
+
+/** Highest query-term overlap, if it reaches minSharedTerms. Ties go to the earlier one. */
 function bestStatement(terms: string[], r: Retrieved): string | null {
+  if (terms.length === 0) return null;
   let top: string | null = null;
-  let topScore = 0;
+  let topScore = minSharedTerms(terms.length) - 1;
   for (const c of candidates(r)) {
     const have = new Set(tokenize(c));
     const score = terms.filter((t) => have.has(t)).length;
@@ -53,8 +62,8 @@ function abortError(signal: AbortSignal): unknown {
 
 /**
  * Extractive stand-in for the model (demo mode, no API key). Deterministic: for each of the top 3
- * sources, the statement sharing the most query content terms, cited as ` [S#]`. Nothing shared →
- * REFUSAL. Tokens are emitted word by word with no delay.
+ * sources, the statement sharing the most query content terms (at least minSharedTerms), cited as
+ * ` [S#]`. None qualifies → REFUSAL. Tokens are emitted word by word with no delay.
  */
 export class MockLlm implements LlmClient {
   readonly name = 'mock' as const;
