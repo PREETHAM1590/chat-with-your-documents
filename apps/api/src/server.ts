@@ -4,17 +4,21 @@ import { runMigrations } from './db/migrate';
 import { createApp } from './app';
 import { enqueueIngest } from './queue/queue';
 import { getLocalEmbedder } from './embeddings/local';
+import { AnthropicLlm } from './answer/anthropic';
+import { MockLlm } from './answer/mock';
+import type { LlmClient } from './answer/llm';
 import type { AppDeps } from './app';
-
-// The real llm is wired in by a later task.
-const notWired = (what: string) => () => {
-  throw new Error(`${what} is not wired yet`);
-};
 
 async function main(): Promise<void> {
   await runMigrations();
+  const llm: LlmClient =
+    config.llmProvider === 'anthropic' ? new AnthropicLlm(config.anthropicApiKey!, config.anthropicModel) : new MockLlm();
+  logger.info(
+    { llmProvider: llm.name, ...(llm.name === 'anthropic' ? { model: config.anthropicModel } : {}) },
+    llm.name === 'mock' ? 'answer mode: mock (demo, extractive answers)' : 'answer mode: anthropic',
+  );
   const deps: AppDeps = {
-    llm: { name: 'mock', stream: notWired('llm') as never },
+    llm,
     // Lazy: the model loads on the first embed call, not at server start.
     embedder: getLocalEmbedder(),
     enqueue: enqueueIngest,

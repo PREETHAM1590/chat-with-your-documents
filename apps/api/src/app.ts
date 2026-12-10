@@ -9,6 +9,7 @@ import { errorHandler } from './lib/errors';
 import { makeLimiter } from './lib/rateLimit';
 import { authRouter } from './auth/routes';
 import { documentsRouter } from './documents/routes';
+import { chatRouter } from './chat/routes';
 import type { LlmClient } from './answer/llm';
 import type { Embedder } from './embeddings/index';
 
@@ -43,6 +44,11 @@ export function createApp(deps: AppDeps): Express {
     ? makeLimiter({ name: 'upload', windowMs: 3_600_000, limit: 20, keyFn: (req) => req.userId ?? 'anon' })
     : undefined;
   app.use('/api/documents', documentsRouter({ enqueue: deps.enqueue, uploadLimiter }));
+
+  const chatLimiter = limitsOn
+    ? makeLimiter({ name: 'chat', windowMs: 60_000, limit: 30, keyFn: (req) => req.userId ?? 'anon' })
+    : undefined;
+  app.use('/api', chatRouter({ llm: deps.llm, embedder: deps.embedder, chatLimiter }));
 
   app.use(errorHandler);
   return app;

@@ -48,3 +48,32 @@ export type CitationDTO = {
   snippet: string;
   superseded: boolean;
 };
+
+export const QUESTION_MAX_CHARS = 2000;
+export const ChatRequestSchema = z.object({
+  conversationId: z.string().uuid().optional(),
+  question: z.string().trim().min(1).max(QUESTION_MAX_CHARS),
+});
+export type ChatRequest = z.infer<typeof ChatRequestSchema>;
+
+export const LLM_UNAVAILABLE_MESSAGE = 'The answer service is unavailable. Please try again.';
+
+export type ConversationDTO = { id: string; title: string; createdAt: string };
+export type MessageDTO = {
+  id: string;
+  role: 'user' | 'assistant';
+  content: string;
+  refused: boolean;
+  /** Set when the message was removed (e.g. its cited document was deleted); content is then ''. */
+  removedReason: string | null;
+  citations: CitationDTO[];
+  createdAt: string;
+};
+
+export type SseEvent =
+  | { type: 'meta'; conversationId: string; messageId: string }
+  | { type: 'token'; text: string }
+  | { type: 'replace'; text: string }
+  | { type: 'citations'; citations: CitationDTO[] }
+  | { type: 'done'; refused: boolean }
+  | { type: 'error'; message: string };
