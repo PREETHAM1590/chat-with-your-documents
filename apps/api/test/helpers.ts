@@ -36,3 +36,15 @@ export async function resetDb(): Promise<void> {
     'TRUNCATE users, documents, document_versions, chunks, conversations, messages, citations RESTART IDENTITY CASCADE',
   );
 }
+
+/** Signs up a user via the API and returns an agent carrying the session cookie. */
+export async function makeUser(
+  app: import('express').Express,
+  email = `user-${Math.random().toString(36).slice(2, 10)}@example.com`,
+) {
+  const { default: request } = await import('supertest');
+  const agent = request.agent(app);
+  const res = await agent.post('/api/auth/signup').send({ email, password: 'password123' });
+  if (res.status !== 201) throw new Error(`makeUser failed: ${res.status} ${JSON.stringify(res.body)}`);
+  return { agent, user: res.body.user as { id: string; email: string }, email, password: 'password123' };
+}
