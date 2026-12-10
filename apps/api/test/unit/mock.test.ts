@@ -95,6 +95,12 @@ describe('MockLlm', () => {
     expect((await run('refunds', doc)).out).toContain('[S1]');
   });
 
+  it('counts shared terms on stems', async () => {
+    const doc = [src('Refunds take 30 days. The refund policy covers returns.')];
+    expect((await run('What is the refund policy?', doc)).out).toBe('The refund policy covers returns. [S1]');
+    expect((await run('refunds policies', doc)).out).toBe('The refund policy covers returns. [S1]');
+  });
+
   it('is deterministic', async () => {
     const a = await run('refunds days purchase', [refunds]);
     const b = await run('refunds days purchase', [refunds]);

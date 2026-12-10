@@ -146,6 +146,21 @@ describe('extractCitations', () => {
     expect(r.citations.map((c) => c.marker)).toEqual([1]);
   });
 
+  it('overlap tolerates plural/singular paraphrase (light stemming)', () => {
+    const doc = [src({ content: 'Refunds are accepted within 30 days of purchase.' })];
+    const r = extractCitations('Refund requests are honored [S1].', doc);
+    expect(r.refused).toBe(false);
+    expect(r.citations[0]!.snippet).toBe('Refunds are accepted within 30 days of purchase.');
+    const vac = [src({ content: 'Vacation is 25 days.' })];
+    expect(extractCitations('Refund requests [S1].', vac)).toEqual({ answer: REFUSAL, refused: true, citations: [] });
+  });
+
+  it('snippet scoring uses stems', () => {
+    expect(pickSnippet('which policy applies', 'Shipping is free. All policies apply to members.')).toBe(
+      'All policies apply to members.',
+    );
+  });
+
   it('overlap is checked against the whole chunk, not one sentence', () => {
     // "shipping" is only in the chunk's second sentence; still a valid citation.
     expect(extractCitations('Shipping costs nothing [S1].', two).refused).toBe(false);

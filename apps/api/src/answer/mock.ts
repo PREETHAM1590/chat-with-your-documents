@@ -1,7 +1,8 @@
 import type { LlmClient, PromptInput } from './llm';
 import { REFUSAL } from './prompt';
 import { splitSentences } from './citations';
-import { contentTerms, tokenize } from '../retrieval/terms';
+import { contentTerms } from '../retrieval/terms';
+import { stemOverlap, stemTerms } from './stem';
 import type { Retrieved } from '../retrieval/types';
 
 const TOP_SOURCES = 3;
@@ -46,8 +47,7 @@ function bestStatement(terms: string[], r: Retrieved): string | null {
   let top: string | null = null;
   let topScore = minSharedTerms(terms.length) - 1;
   for (const c of candidates(r)) {
-    const have = new Set(tokenize(c));
-    const score = terms.filter((t) => have.has(t)).length;
+    const score = stemOverlap(terms, c);
     if (score > topScore) {
       top = c;
       topScore = score;
@@ -70,7 +70,7 @@ export class MockLlm implements LlmClient {
 
   async stream(input: PromptInput, onToken: (t: string) => void, signal?: AbortSignal): Promise<string> {
     if (signal?.aborted) throw abortError(signal);
-    const terms = contentTerms(input.question);
+    const terms = stemTerms(contentTerms(input.question));
     const parts: string[] = [];
     const seen = new Set<string>();
     input.sources.slice(0, TOP_SOURCES).forEach((r, i) => {

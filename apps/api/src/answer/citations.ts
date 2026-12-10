@@ -1,6 +1,7 @@
 import type { CitationDTO } from '@rag/shared';
 import { MARKER_GROUP_RE, REFUSAL } from './prompt';
-import { contentTerms, tokenize } from '../retrieval/terms';
+import { contentTerms } from '../retrieval/terms';
+import { stemOverlap } from './stem';
 import type { Retrieved } from '../retrieval/types';
 
 export const SNIPPET_MAX = 300;
@@ -41,11 +42,8 @@ export function splitSentences(text: string): string[] {
   return out;
 }
 
-function overlap(terms: string[], text: string): number {
-  if (terms.length === 0) return 0;
-  const have = new Set(tokenize(text));
-  return terms.filter((t) => have.has(t)).length;
-}
+/** Shared content terms, compared on light stems so "refund" matches "Refunds". */
+const overlap = stemOverlap;
 
 /** First candidate with the highest overlap (ties go to the earlier one). */
 function best(terms: string[], candidates: string[]): string | undefined {
