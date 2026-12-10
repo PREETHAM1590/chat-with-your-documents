@@ -51,3 +51,8 @@ A running log of things the AI assistant got wrong during this project, appended
   - Office bullets, plus any repeated 1-2 character first cell, count as list markers.
   - Degenerate items are repaired, not dropped.
   - A units line is folded into the header.
+
+### 2026-12-10: Versioning test assumed whitespace-only uploads pass validation
+- **What the AI did:** In the Task 7 versioning tests the AI wrote a "failed newer version keeps the current one" case that uploaded a whitespace-only `.md` through the API, assuming upload validation would accept it and ingestion would then fail it. Separately, the first embeddings unit test imported the embedder without setting the environment that `config` requires.
+- **How it was caught:** Running the tests: the upload returned 400 `EMPTY_FILE` (validation already rejects it), and the embeddings test threw a config error naming the missing variables.
+- **Fix:** The versioning case now fails v2 through the real path (embedder error, then the worker's final-attempt `failed` handler); the whitespace case stays in the ingest test, inserted below the API as "slipped validation". The embeddings test imports `test/helpers` for its env.
