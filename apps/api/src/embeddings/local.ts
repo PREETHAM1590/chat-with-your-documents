@@ -4,7 +4,7 @@ import { config } from '../config';
 
 type Extractor = (
   texts: string[],
-  opts: { pooling: 'mean'; normalize: boolean },
+  opts: { pooling: 'cls'; normalize: boolean },
 ) => Promise<{ tolist(): number[][] }>;
 
 let extractor: Promise<Extractor> | undefined;
@@ -29,7 +29,7 @@ async function embed(texts: string[]): Promise<number[][]> {
   const run = await loadExtractor();
   const out: number[][] = [];
   for (let i = 0; i < texts.length; i += BATCH_SIZE) {
-    const t = await run(texts.slice(i, i + BATCH_SIZE), { pooling: 'mean', normalize: true });
+    const t = await run(texts.slice(i, i + BATCH_SIZE), { pooling: 'cls', normalize: true });
     out.push(...t.tolist());
   }
   return out;
