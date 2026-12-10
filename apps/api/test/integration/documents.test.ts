@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import request from 'supertest';
-import { readdirSync } from 'node:fs';
+import { readdirSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { setupTestDb, resetDb, makeUser } from '../helpers';
 import { pool, query } from '../../src/db/pool';
@@ -103,7 +103,7 @@ describe('upload', () => {
     const { agent, user } = await makeUser(app);
     await up(agent, 'same.txt', 'same bytes');
     const again = await up(agent, 'same.txt', 'same bytes');
-    expect(again.status).toBe(202);
+    expect(again.status).toBe(200);
     expect(again.body.unchanged).toBe(true);
     expect(again.body.document.versions).toHaveLength(1);
     expect(enqueue).toHaveBeenCalledTimes(1);
@@ -118,6 +118,24 @@ describe('upload', () => {
     expect(r.body.document.id).toBe(a.body.document.id);
     expect(r.body.document.latest.version).toBe(2);
     expect(r.body.document.name).toBe('doc.md');
+  });
+});
+
+describe('enqueue failure', () => {
+  it('503, version marked failed, same bytes can be retried', async () => {
+    const { agent } = await makeUser(app);
+    enqueue.mockRejectedValueOnce(new Error('redis down'));
+    const res = await up(agent, 'r.txt', 'retry me');
+    expect(res.status).toBe(503);
+    expect(res.body.error.code).toBe('QUEUE_UNAVAILABLE');
+    const rows = await query<{ status: string; error: string }>('SELECT status, error FROM document_versions');
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.status).toBe('failed');
+    expect(rows[0]!.error).toBe('Processing could not be started. Please upload again.');
+    const again = await up(agent, 'r.txt', 'retry me');
+    expect(again.status).toBe(202);
+    expect(again.body.unchanged).toBe(false);
+    expect(again.body.document.latest.version).toBe(2);
   });
 });
 
@@ -181,6 +199,18 @@ describe('list / get / download / isolation', () => {
     const { agent } = await makeUser(app);
     expect((await agent.get('/api/documents/not-a-uuid')).status).toBe(404);
     expect((await agent.get('/api/documents/not-a-uuid/file')).status).toBe(404);
+  });
+
+  it('missing file on disk -> clean 404 without download headers', async () => {
+    const { agent, user } = await makeUser(app);
+    const a = await up(agent, 'gone.txt', 'bytes');
+    await query('UPDATE documents SET current_version_id=$2 WHERE id=$1', [a.body.document.id, a.body.document.latest.id]);
+    const dir = path.join(process.env.FILES_DIR!, user.id);
+    for (const f of readdirSync(dir)) rmSync(path.join(dir, f));
+    const res = await agent.get(`/api/documents/${a.body.document.id}/file`);
+    expect(res.status).toBe(404);
+    expect(res.headers['content-disposition']).toBeUndefined();
+    expect(res.body.error.code).toBe('not_found');
   });
 
   it('download 404 when no current version', async () => {

@@ -82,16 +82,17 @@ export async function createUpload(
       }
     }
     const d = doc!;
-    // "Current" for dedupe purposes is the most recent version (it may still be processing).
-    const latest = await c.query<{ id: string; version: number; sha256: string }>(
-      'SELECT id, version, sha256 FROM document_versions WHERE user_id = $1 AND document_id = $2 ORDER BY version DESC LIMIT 1',
+    // Dedupe against the newest non-failed version (it may still be processing), so a failed
+    // upload can be retried with identical bytes. Version numbers count every row.
+    const prior = await c.query<{ id: string; version: number; sha256: string; status: string }>(
+      'SELECT id, version, sha256, status FROM document_versions WHERE user_id = $1 AND document_id = $2 ORDER BY version DESC',
       [userId, d.id],
     );
-    const last = latest.rows[0];
+    const last = prior.rows.find((v) => v.status !== 'failed');
     if (last && last.sha256 === input.sha256) {
       return { documentId: d.id, versionId: last.id, version: last.version, unchanged: true };
     }
-    const version = (last?.version ?? 0) + 1;
+    const version = (prior.rows[0]?.version ?? 0) + 1;
     const ins = await c.query<{ id: string }>(
       `INSERT INTO document_versions (document_id, user_id, version, status, mime, size_bytes, sha256, storage_path)
        VALUES ($1, $2, $3, 'queued', $4, $5, $6, $7) RETURNING id`,
@@ -139,4 +140,12 @@ export async function getCurrentFile(
   );
   const r = rows[0];
   return r ? { path: r.storage_path, name: r.display_name, mime: r.mime } : null;
+}
+
+export async function markVersionFailed(userId: string, versionId: string, error: string): Promise<void> {
+  await query("UPDATE document_versions SET status = 'failed', error = $3 WHERE user_id = $1 AND id = $2", [
+    userId,
+    versionId,
+    error,
+  ]);
 }

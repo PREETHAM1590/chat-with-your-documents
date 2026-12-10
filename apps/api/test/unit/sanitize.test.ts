@@ -18,6 +18,15 @@ describe('sanitizeDisplayName', () => {
     expect(out.length).toBeLessThanOrEqual(200);
     expect(out.endsWith('.pdf')).toBe(true);
   });
+  it('strips bidi controls', () => {
+    expect(sanitizeDisplayName('a\u202Eexe.txt\u202C\u2066\u2069\u200E\u200F')).toBe('aexe.txt');
+  });
+  it('does not split surrogate pairs when truncating', () => {
+    const out = sanitizeDisplayName('a' + '\u{1F600}'.repeat(150) + '.pdf');
+    expect(out.endsWith('.pdf')).toBe(true);
+    expect(out.length).toBeLessThanOrEqual(200);
+    expect(out).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/);
+  });
   it('falls back to untitled', () => {
     expect(sanitizeDisplayName('')).toBe('untitled');
     expect(sanitizeDisplayName('///')).toBe('untitled');

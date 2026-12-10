@@ -2,13 +2,15 @@ import { Router } from 'express';
 import type { Request, RequestHandler, Response } from 'express';
 import multer from 'multer';
 import { createHash } from 'node:crypto';
+import { once } from 'node:events';
+import { pipeline } from 'node:stream';
 import { config } from '../config';
 import { AppError, notFound } from '../lib/errors';
 import { nameKey, sanitizeDisplayName } from '../lib/sanitize';
 import { requireAuth } from '../auth/middleware';
 import { detectFileType, MIME } from './validate';
 import { readFileStream, removeFiles, saveFile } from './storage';
-import { createUpload, getCurrentFile, getDocument, listDocuments } from './repo';
+import { createUpload, getCurrentFile, getDocument, listDocuments, markVersionFailed } from './repo';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -59,10 +61,16 @@ export function documentsRouter(deps: { enqueue: (versionId: string) => Promise<
     if (result.unchanged) {
       await removeFiles([storagePath]);
     } else {
-      await deps.enqueue(result.versionId);
+      try {
+        await deps.enqueue(result.versionId);
+      } catch (err) {
+        req.log?.error({ err, versionId: result.versionId }, 'enqueue failed');
+        await markVersionFailed(userId, result.versionId, 'Processing could not be started. Please upload again.');
+        throw new AppError(503, 'QUEUE_UNAVAILABLE', 'Processing could not be started. Please try again shortly.');
+      }
     }
     const document = await getDocument(userId, result.documentId);
-    res.status(202).json({ document, unchanged: result.unchanged });
+    res.status(result.unchanged ? 200 : 202).json({ document, unchanged: result.unchanged });
   };
 
   r.post('/', limiter, parseUpload, async (req, res) => handleUpload(req, res));
@@ -79,19 +87,27 @@ export function documentsRouter(deps: { enqueue: (versionId: string) => Promise<
     res.json({ document });
   });
 
-  r.get('/:id/file', async (req, res) => {
+  r.get('/:id/file', async (req, res, next) => {
     const id = String(req.params.id);
     const file = UUID.test(id) ? await getCurrentFile(req.userId!, id) : null;
     if (!file) throw notFound('Document');
     const stream = readFileStream(file.path);
-    stream.on('error', () => {
-      if (!res.headersSent) res.status(404).json({ error: { code: 'not_found', message: 'File not found' } });
-      else res.destroy();
-    });
+    try {
+      await once(stream, 'open');
+    } catch {
+      stream.destroy();
+      next(notFound('File'));
+      return;
+    }
     res.setHeader('Content-Type', file.mime);
-    res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(file.name).replace(/['()*]/g, (c) => '%' + c.charCodeAt(0).toString(16).toUpperCase())}`);
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename*=UTF-8''${encodeURIComponent(file.name).replace(/['()*]/g, (c) => '%' + c.charCodeAt(0).toString(16).toUpperCase())}`,
+    );
     res.setHeader('X-Content-Type-Options', 'nosniff');
-    stream.pipe(res);
+    pipeline(stream, res, () => {
+      /* client aborts / mid-stream errors: pipeline destroys both sides */
+    });
   });
 
   return r;
