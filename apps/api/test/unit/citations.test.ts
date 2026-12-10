@@ -75,14 +75,14 @@ describe('extractCitations', () => {
   });
 
   it('filters unknown ids inside a group and normalises the group', () => {
-    const r = extractCitations('Both say so [S2, S9, s1].', two);
-    expect(r.answer).toBe('Both say so [S2, S1].');
+    const r = extractCitations('Pro plan refunds [S2, S9, s1].', two);
+    expect(r.answer).toBe('Pro plan refunds [S2, S1].');
     expect(r.citations.map((c) => c.marker)).toEqual([1, 2]);
   });
 
   it('accepts [S1][S2] and lowercase [s1]', () => {
-    const r = extractCitations('Fact one [S1][S2]. Fact two [s1].', two);
-    expect(r.answer).toBe('Fact one [S1][S2]. Fact two [S1].');
+    const r = extractCitations('Pro refunds take 30 days [S1][S2]. Shipping is free [s1].', two);
+    expect(r.answer).toBe('Pro refunds take 30 days [S1][S2]. Shipping is free [S1].');
     expect(r.citations).toHaveLength(2);
   });
 
@@ -116,11 +116,84 @@ describe('extractCitations', () => {
     });
   });
 
-  it('refusal plus cited content keeps the cited answer and drops the refusal sentence', () => {
-    const r = extractCitations(`${REFUSAL} The handbook says refunds take 30 days [S1].`, two);
+  it('answer that STARTS with the refusal is a refusal, even if cited content follows', () => {
+    expect(extractCitations(`${REFUSAL} The handbook says refunds take 30 days [S1].`, two)).toEqual({
+      answer: REFUSAL,
+      refused: true,
+      citations: [],
+    });
+  });
+
+  it('curly apostrophe refusal is recognised (start and mid-answer)', () => {
+    const curly = REFUSAL.replace("'", '\u2019');
+    expect(extractCitations(`${curly} Maybe 30 days [S1].`, two)).toEqual({ answer: REFUSAL, refused: true, citations: [] });
+    const r = extractCitations(`Refunds take 30 days [S1]. ${curly}`, two);
+    expect(r).toMatchObject({ answer: 'Refunds take 30 days [S1].', refused: false });
+  });
+
+  it('refusal sentence later in a cited answer is stripped, answer kept', () => {
+    const r = extractCitations(`The handbook says refunds take 30 days [S1]. ${REFUSAL}`, two);
     expect(r.refused).toBe(false);
     expect(r.answer).toBe('The handbook says refunds take 30 days [S1].');
     expect(r.citations.map((c) => c.marker)).toEqual([1]);
+  });
+
+  it('drops a marker whose citing sentence shares no content term with the cited chunk', () => {
+    const ceo = [src(), src({ chunkId: 'c2', content: 'The CEO is Alice.' })];
+    expect(extractCitations('The moon is cheese [S2].', ceo)).toEqual({ answer: REFUSAL, refused: true, citations: [] });
+    const r = extractCitations('Refunds take 30 days [S1]. The moon is cheese [S2].', ceo);
+    expect(r.answer).toBe('Refunds take 30 days [S1]. The moon is cheese.');
+    expect(r.citations.map((c) => c.marker)).toEqual([1]);
+  });
+
+  it('overlap is checked against the whole chunk, not one sentence', () => {
+    // "shipping" is only in the chunk's second sentence; still a valid citation.
+    expect(extractCitations('Shipping costs nothing [S1].', two).refused).toBe(false);
+  });
+
+  it('normalises non-canonical markers', () => {
+    const three = [src(), src({ chunkId: 'c2', content: 'Refunds need a receipt.' }), src({ chunkId: 'c3', content: 'Refunds go to the card.' })];
+    const cases: [string, string][] = [
+      ['Refunds apply [S1-S3].', 'Refunds apply [S1, S2, S3].'],
+      ['Refunds apply [S1–S2].', 'Refunds apply [S1, S2].'],
+      ['Refunds apply [S1; S2].', 'Refunds apply [S1, S2].'],
+      ['Refunds apply (S1).', 'Refunds apply [S1].'],
+      ['Refunds apply (S1, S3).', 'Refunds apply [S1, S3].'],
+      ['Refunds apply [S 1].', 'Refunds apply [S1].'],
+      ['Refunds apply [Source 2].', 'Refunds apply [S2].'],
+      ['Refunds apply [source 1, source 3].', 'Refunds apply [S1, S3].'],
+      ['Refunds apply 【S1】.', 'Refunds apply [S1].'],
+    ];
+    for (const [a, want] of cases) expect(extractCitations(a, three).answer, a).toBe(want);
+  });
+
+  it('unknown ids in any marker shape disappear', () => {
+    const r = extractCitations('Refunds take 30 days [S1]. The moon is made of cheese (S7). Also [Source 9] and 【S8】.', two);
+    expect(r.answer).toBe('Refunds take 30 days [S1]. The moon is made of cheese. Also and.');
+    expect(r.answer).not.toMatch(/S7|S8|S9|Source/);
+  });
+
+  it('a leading marker cites the sentence that follows it', () => {
+    const doc = [src({ content: 'Our office is in Berlin. Refunds are accepted within 30 days. Call us anytime.' })];
+    const r = extractCitations('[S1] Refunds take 30 days.', doc);
+    expect(r.refused).toBe(false);
+    expect(r.citations[0]!.snippet).toBe('Refunds are accepted within 30 days.');
+    const r2 = extractCitations('The office is in Berlin.\n[S1] Refunds take 30 days.', doc);
+    expect(r2.citations[0]!.snippet).toBe('Refunds are accepted within 30 days.');
+  });
+
+  it('a marker after the full stop still cites the preceding sentence', () => {
+    const doc = [src({ content: 'Our office is in Berlin. Refunds are accepted within 30 days. Call us anytime.' })];
+    const r = extractCitations('Refunds take 30 days. [S1] The office is elsewhere.', doc);
+    expect(r.citations[0]!.snippet).toBe('Refunds are accepted within 30 days.');
+  });
+
+  it('only tidies whitespace where a marker was removed', () => {
+    const table = '| Plan  | Price |\n|-------|-------|\n| Pro   | $25   |\n\nThe Pro plan costs $25  per month [S2].';
+    expect(extractCitations(table, two).answer).toBe(table);
+    const code = 'Refunds take 30 days [S1].\n\n```\nx  =  1   [S9]\n```';
+    expect(extractCitations(code, two).answer).toBe('Refunds take 30 days [S1].\n\n```\nx  =  1\n```');
+    expect(extractCitations('[S9] Refunds take 30 days [S1].', two).answer).toBe('Refunds take 30 days [S1].');
   });
 
   it('refusal followed only by a bare marker is still a refusal', () => {

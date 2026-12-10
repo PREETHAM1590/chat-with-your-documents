@@ -94,57 +94,130 @@ export function pickSnippet(citingSentence: string, chunkContent: string): strin
   return trimSnippet(best(terms, splitSentences(chunkContent)) ?? '');
 }
 
-/** Text between the previous sentence boundary and position `at` (where a marker starts), markers removed. */
-function citingSentence(text: string, at: number): string {
-  const before = text.slice(0, at).replace(MARKER_GROUP_RE, '').trimEnd();
-  const body = before.replace(/[.!?]+$/, '');
-  const parts = body.split(/(?<=[.!?])\s+|\n+/);
-  return parts[parts.length - 1] ?? '';
+/** Placeholder for removed text (a marker or the refusal sentence); whitespace is tidied only around it. */
+const GAP = '\u0000';
+
+/** The refusal sentence, also with a typographic apostrophe. */
+const REFUSAL_BODY = REFUSAL.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace("'", "['‘’]");
+const REFUSAL_START_RE = new RegExp(`^\\s*${REFUSAL_BODY}`);
+const REFUSAL_ANY_RE = new RegExp(REFUSAL_BODY, 'g');
+
+/**
+ * Marker-shaped text in any common style: [S1], (S1), [S 1], [Source 1], 【S1】, [S1; S2], [S1-S3],
+ * [S1 and S2]. The first item needs an S/Source prefix so plain "[1]" or "(2)" is left alone.
+ */
+const LOOSE_MARKER_RE =
+  /([ \t]*)[[(【]\s*((?:sources?|src|s)\s*\d+(?:\s*(?:[,;&]|and|[-–—]|to)\s*(?:(?:sources?|src|s)\s*)?\d+)*)\s*[\])】]/gi;
+const MAX_RANGE = 50;
+
+function parseIds(body: string): number[] {
+  const ids: number[] = [];
+  for (const item of body.split(/\s*(?:[,;&]|\band\b)\s*/i)) {
+    const m = item.match(/^(?:(?:sources?|src|s)\s*)?(\d+)\s*(?:(?:[-–—]|\bto\b)\s*(?:(?:sources?|src|s)\s*)?(\d+))?$/i);
+    if (!m) continue;
+    const a = Number(m[1]);
+    const b = m[2] === undefined ? a : Number(m[2]);
+    if (b < a || b - a > MAX_RANGE) {
+      ids.push(a);
+      continue;
+    }
+    for (let k = a; k <= b; k++) ids.push(k);
+  }
+  return ids;
+}
+
+const canon = (ids: number[]) => `[${ids.map((k) => `S${k}`).join(', ')}]`;
+
+function stripMarkers(s: string): string {
+  return s.replace(MARKER_GROUP_RE, '').split(GAP).join('');
+}
+
+type CitingContext = { prev: string; next: string; lineStart: boolean; afterStop: boolean };
+
+/** The sentences around a marker spanning text[start, end). */
+function citingContext(text: string, start: number, end: number): CitingContext {
+  const rawBefore = stripMarkers(text.slice(0, start));
+  const before = rawBefore.trimEnd();
+  const prevParts = before.replace(/[.!?]+$/, '').split(/(?<=[.!?])\s+|\n+/);
+  const after = stripMarkers(text.slice(end)).trimStart();
+  const next = (after.split(/(?<=[.!?])\s+|\n/)[0] ?? '').replace(/[.!?]+$/, '');
+  return {
+    prev: prevParts[prevParts.length - 1] ?? '',
+    next,
+    lineStart: before === '' || /\n[ \t]*$/.test(rawBefore),
+    afterStop: /[.!?]$/.test(before),
+  };
+}
+
+/**
+ * The answer sentence a marker supports. Normally the one before it. A marker at the start of a
+ * line cites the sentence after it. A marker between two sentences ("A. [S1] B.") cites whichever
+ * of the two overlaps the cited chunk more (ties go to the earlier one).
+ */
+function citingFor(ctx: CitingContext, chunk: string): string {
+  if (ctx.lineStart && /[\p{L}\p{N}]/u.test(ctx.next)) return ctx.next;
+  if (ctx.afterStop && /[\p{L}\p{N}]/u.test(ctx.next)) {
+    return overlap(contentTerms(ctx.next), chunk) > overlap(contentTerms(ctx.prev), chunk) ? ctx.next : ctx.prev;
+  }
+  return ctx.prev;
+}
+
+/** Remove the placeholder; add one space only when it sat between two words on the same line. */
+function closeGaps(text: string): string {
+  return text.replace(/[ \t]*\u0000+[ \t]*/g, (m: string, off: number, str: string) => {
+    const prev = str[off - 1];
+    const next = str[off + m.length];
+    if (prev === undefined || prev === '\n' || next === undefined || next === '\n') return '';
+    return /[.,;:!?)\]]/.test(next) ? '' : ' ';
+  });
 }
 
 export type ExtractedAnswer = { answer: string; refused: boolean; citations: CitationDTO[] };
 
 /**
- * Validate the model's [S#] markers against the sources it was given.
+ * Validate the model's markers against the sources it was given.
  *
- * - Markers naming ids outside S1..Sn are removed (with their leading space); groups are normalised
- *   to `[S1, S2]` form; `[s1]` is accepted.
- * - The refusal sentence is removed wherever it appears. If what remains has at least one valid
- *   citation and some real text, it is kept as the answer (the model hedged, then answered from the
- *   sources). Otherwise the result is exactly REFUSAL with no citations.
- * - One citation per distinct cited source, ordered by marker number; the snippet is chosen here
- *   from the chunk (never taken from the model), using the sentence(s) that cite it.
+ * 1. If the trimmed answer starts with the refusal sentence (straight or curly apostrophe), the
+ *    result is exactly REFUSAL, whatever follows. A refusal sentence later in the answer is removed.
+ * 2. Marker-shaped text in any common style is rewritten to `[S1, S2]` form; ids outside S1..Sn
+ *    are dropped, and a marker with no valid id is removed entirely.
+ * 3. A citation is dropped when its citing sentence shares no content term with the cited chunk.
+ * 4. If no valid citation (or no real text) remains, the result is REFUSAL.
+ * Whitespace is tidied only where something was removed. One citation per distinct source, ordered
+ * by marker number; the snippet is chosen here from the stored chunk, never taken from the model.
  */
 export function extractCitations(answer: string, sources: Retrieved[]): ExtractedAnswer {
   const refusal: ExtractedAnswer = { answer: REFUSAL, refused: true, citations: [] };
+  if (REFUSAL_START_RE.test(answer)) return refusal;
   const n = sources.length;
+  const chunk = (k: number) => sources[k - 1]!.content;
 
-  let text = answer.split(REFUSAL).join(' ');
-  text = text.replace(MARKER_GROUP_RE, (group: string, lead: string) => {
-    const ids: number[] = [];
-    for (const m of group.matchAll(/[Ss](\d+)/g)) {
-      const k = Number(m[1]);
-      if (k >= 1 && k <= n && !ids.includes(k)) ids.push(k);
-    }
-    return ids.length === 0 ? '' : `${lead}[${ids.map((k) => `S${k}`).join(', ')}]`;
+  let text = answer.replace(REFUSAL_ANY_RE, GAP);
+  text = text.replace(LOOSE_MARKER_RE, (_m: string, lead: string, body: string) => {
+    const ids = [...new Set(parseIds(body))].filter((k) => k >= 1 && k <= n);
+    return ids.length === 0 ? GAP : `${lead}${canon(ids)}`;
   });
-  text = text
-    .replace(/(\S)[ \t]{2,}/g, '$1 ')
-    .replace(/^[ \t]+(?=\S)/, '')
-    .trim();
+  text = text.replace(MARKER_GROUP_RE, (group: string, lead: string, offset: number, whole: string) => {
+    const ctx = citingContext(whole, offset, offset + group.length);
+    const ids = [...group.matchAll(/S(\d+)/g)]
+      .map((m) => Number(m[1]))
+      .filter((k) => overlap(contentTerms(citingFor(ctx, chunk(k))), chunk(k)) > 0);
+    return ids.length === 0 ? GAP : `${lead}${canon(ids)}`;
+  });
+  text = closeGaps(text).trim();
 
   const cited = new Map<number, string[]>();
   for (const m of text.matchAll(MARKER_GROUP_RE)) {
-    const sentence = citingSentence(text, m.index);
+    const ctx = citingContext(text, m.index, m.index + m[0].length);
     for (const id of m[0].matchAll(/S(\d+)/g)) {
       const k = Number(id[1]);
       const list = cited.get(k) ?? [];
-      list.push(sentence);
+      list.push(citingFor(ctx, chunk(k)));
       cited.set(k, list);
     }
   }
 
-  const hasText = /[\p{L}\p{N}]/u.test(text.replace(MARKER_GROUP_RE, ''));
+  const hasText = /[\p{L}\p{N}]/u.test(stripMarkers(text));
   if (cited.size === 0 || !hasText) return refusal;
 
   const citations: CitationDTO[] = [...cited.keys()]
