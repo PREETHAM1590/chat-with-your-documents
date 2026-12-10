@@ -1,0 +1,8 @@
+node_modules
+dist
+.next
+.env
+data/
+coverage
+.superpowers/
+*.tsbuildinfo
