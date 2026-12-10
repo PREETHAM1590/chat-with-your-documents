@@ -4,7 +4,7 @@ import helmet from 'helmet';
 import cookieParser from 'cookie-parser';
 import { pinoHttp } from 'pino-http';
 import { config } from './config';
-import { logger } from './lib/logger';
+import { logger as defaultLogger } from './lib/logger';
 import { errorHandler } from './lib/errors';
 import { makeLimiter } from './lib/rateLimit';
 import { authRouter } from './auth/routes';
@@ -17,6 +17,8 @@ export type AppDeps = {
   enqueue: (versionId: string) => Promise<void>;
   /** Set false (only honoured when NODE_ENV=test) to skip rate limiting. */
   rateLimit?: boolean;
+  /** Test hook: capture log output. */
+  logger?: import('pino').Logger;
 };
 
 export function createApp(deps: AppDeps): Express {
@@ -24,7 +26,7 @@ export function createApp(deps: AppDeps): Express {
   const limitsOn = !(config.nodeEnv === 'test' && deps.rateLimit === false);
 
   app.use(helmet());
-  app.use(pinoHttp({ logger, autoLogging: { ignore: (req) => req.url === '/api/health' } }));
+  app.use(pinoHttp({ logger: deps.logger ?? defaultLogger, autoLogging: { ignore: (req) => req.url === '/api/health' } }));
   app.use(express.json({ limit: '100kb' }));
   app.use(cookieParser());
 

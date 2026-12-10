@@ -4,6 +4,11 @@ import { setupTestDb, resetDb, makeUser } from '../helpers';
 import { pool, query } from '../../src/db/pool';
 import { createApp } from '../../src/app';
 import type { AppDeps } from '../../src/app';
+import pino from 'pino';
+import jwt from 'jsonwebtoken';
+import { Writable } from 'node:stream';
+import { loggerOptions } from '../../src/lib/logger';
+import { getRedis } from '../../src/lib/redis';
 import { signToken } from '../../src/auth/jwt';
 
 const deps = (rateLimit: boolean): AppDeps => ({
@@ -21,6 +26,7 @@ beforeEach(async () => {
   await resetDb();
 });
 afterAll(async () => {
+  await getRedis().quit();
   await pool.end();
 });
 
@@ -91,6 +97,29 @@ describe('auth', () => {
     const token = signToken(user.id);
     const tampered = await request(app).get('/api/auth/me').set('Cookie', `session=${token.slice(0, -2)}xx`);
     expect(tampered.status).toBe(401);
+  });
+
+  it('token signed with another secret -> 401', async () => {
+    const { user } = await makeUser(app);
+    const forged = jwt.sign({}, 'a-completely-different-secret-0123456789', { algorithm: 'HS256', subject: user.id });
+    const res = await request(app).get('/api/auth/me').set('Cookie', `session=${forged}`);
+    expect(res.status).toBe(401);
+  });
+
+  it('never logs the session token or password', async () => {
+    const lines: string[] = [];
+    const sink = new Writable({ write(c, _e, cb) { lines.push(String(c)); cb(); } });
+    const logged = createApp({ ...deps(false), logger: pino({ ...loggerOptions, level: 'info' }, sink) });
+    const s = await request(logged).post('/api/auth/signup').send(creds);
+    const l = await request(logged).post('/api/auth/login').send(creds);
+    expect(lines.length).toBeGreaterThan(0);
+    for (const res of [s, l]) {
+      const cookie = (res.headers['set-cookie'] as unknown as string[]).find((c) => c.startsWith('session='))!;
+      const token = cookie.split(';')[0]!.slice('session='.length);
+      expect(token.length).toBeGreaterThan(20);
+      expect(lines.join('')).not.toContain(token);
+    }
+    expect(lines.join('')).not.toContain(creds.password);
   });
 
   it('logout clears the session', async () => {
