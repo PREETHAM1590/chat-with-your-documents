@@ -131,7 +131,31 @@ async function labels(): Promise<void> {
   await save(doc, 'labels.pdf');
 }
 
+async function encrypted(): Promise<void> {
+  const doc = new PDFDocument({
+    size: 'LETTER',
+    userPassword: 'fixture-only',
+    ownerPassword: 'fixture-only-owner',
+    info: { Title: 'Encrypted', CreationDate: FIXED_DATE, ModDate: FIXED_DATE },
+  });
+  doc.font('Helvetica').fontSize(11).text('This text is behind a password.', LEFT, 72);
+  await save(doc, 'encrypted.pdf');
+}
+
+/** A scan without OCR, except for a short page stamp the scanner added. */
+async function stampedScan(): Promise<void> {
+  const doc = newDoc('Stamped scan');
+  doc.rect(100, 100, 400, 500).fill('#dddddd');
+  footer(doc, 1, 2);
+  doc.addPage();
+  doc.rect(100, 100, 400, 500).fill('#dddddd');
+  footer(doc, 2, 2);
+  await save(doc, 'stamped-scan.pdf');
+}
+
 await tableReport();
+await encrypted();
+await stampedScan();
 await twoColumn();
 await blank();
 await labels();

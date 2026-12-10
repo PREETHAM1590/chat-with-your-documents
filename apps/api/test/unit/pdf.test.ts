@@ -270,6 +270,19 @@ describe('parsePdf: other layouts', () => {
     for (const l of C.LABELS) expect(text).toContain(l);
   });
 
+  it('stamped-scan.pdf: pages with only a short stamp count as empty, but the stamp text is kept', async () => {
+    const p = await parsePdf(fixture('stamped-scan.pdf'));
+    expect(p.pageCount).toBe(2);
+    expect(p.emptyPages).toBe(2);
+    expect(allText(p)).toContain('Page 2 of 2');
+  });
+
+  it('encrypted.pdf: rejects with a user-safe IngestError', async () => {
+    const err = await parsePdf(fixture('encrypted.pdf')).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(IngestError);
+    expect((err as Error).message).toBe('PDF could not be read: it is password-protected');
+  });
+
   it('rejects garbage with a PDF header as IngestError', async () => {
     const buf = Buffer.concat([Buffer.from('%PDF-1.7\n'), Buffer.from('not really a pdf '.repeat(50))]);
     await expect(parsePdf(buf)).rejects.toBeInstanceOf(IngestError);
