@@ -28,6 +28,14 @@ describe('passesGate', () => {
     expect(passesGate([r(0.3, 0.25), r(0.3, 0.75)], q, 0.5)).toBe(true));
   it('low similarity and coverage 0.5 -> false', () => expect(passesGate([r(0.3, 0.5)], q, 0.5)).toBe(false));
   it('coverage is not summed across chunks', () => expect(passesGate([r(0.3, 0.5), r(0.3, 0.5)], q, 0.5)).toBe(false));
+  it('single generic term with coverage 1 and low similarity -> false', () =>
+    expect(passesGate([r(0.3, 1)], 'what is the policy?', 0.5)).toBe(false));
+  it('single numeric/code term with coverage 1 -> true', () => {
+    expect(passesGate([r(0.3, 1)], '4,812', 0.5)).toBe(true);
+    expect(passesGate([r(0.3, 1)], 'INV-2291', 0.5)).toBe(true);
+  });
+  it('explicit bestSimilarity (over all candidates) is used when given', () =>
+    expect(passesGate([r(0.2, 0)], q, 0.5, 0.7)).toBe(true));
   it('query with no content terms cannot pass on coverage', () => expect(passesGate([r(0.3, 1)], 'what is the', 0.5)).toBe(false));
 });
 
@@ -38,6 +46,7 @@ describe('contentTerms', () => {
   it('keeps numbers with , and . and %', () => {
     expect(contentTerms('EMEA revenue 4,812 and 3.5% growth.')).toEqual(['emea', 'revenue', '4,812', '3.5%', 'growth']);
   });
+  it('keeps one-character numeric tokens', () => expect(contentTerms('tier 5 pricing')).toEqual(['tier', '5', 'pricing']));
   it('empty for all-stopword query', () => expect(contentTerms('what is the')).toEqual([]));
 });
 

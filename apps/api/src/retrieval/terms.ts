@@ -8,6 +8,7 @@ const STOPWORDS = new Set(
   ).split(/\s+/),
 );
 
+// Numbers are not normalised: "4812" and "4,812" are different terms.
 // A number keeps inner "." / "," (4,812, 3.5, 1,234.56) and a trailing %; otherwise a run of letters/digits.
 const TOKEN_RE = /\d+(?:[.,]\d+)*%?|[\p{L}\p{N}]+/gu;
 
@@ -20,7 +21,7 @@ export function tokenize(text: string): string[] {
 export function contentTerms(q: string): string[] {
   const out: string[] = [];
   for (const t of tokenize(q)) {
-    if (t.length < 2 || STOPWORDS.has(t) || out.includes(t)) continue;
+    if ((t.length < 2 && !/\d/.test(t)) || STOPWORDS.has(t) || out.includes(t)) continue;
     out.push(t);
   }
   return out;

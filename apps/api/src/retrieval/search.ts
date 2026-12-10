@@ -1,4 +1,4 @@
-import { query } from '../db/pool';
+import { query, withTx } from '../db/pool';
 import type { Embedder } from '../embeddings/index';
 import { contentTerms, termCoverage } from './terms';
 import type { Retrieved } from './types';
@@ -29,17 +29,34 @@ const FROM = `FROM chunks c
   JOIN document_versions v ON v.id = c.version_id`;
 
 /** User-scoped hybrid retrieval: vector top 30 + FTS top 30, fused with RRF (k=60), top `k` returned. */
-export async function search(userId: string, q: string, deps: { embedder: Embedder }, k = 8): Promise<Retrieved[]> {
+export type SearchResult = {
+  results: Retrieved[];
+  /** Best cosine similarity over all fused candidates (before the top-k cut); feed to passesGate. 0 if none. */
+  bestSimilarity: number;
+};
+
+export async function search(userId: string, q: string, deps: { embedder: Embedder }, k = 8): Promise<SearchResult> {
   const qvec = await deps.embedder.embedQuery(q);
   const lit = `[${qvec.join(',')}]`;
 
-  const vectorRows = await query<Row>(
-    `SELECT ${COLUMNS} ${FROM}
-     WHERE c.user_id = $1
-     ORDER BY c.embedding <=> $2::vector
-     LIMIT ${CANDIDATES}`,
-    [userId, lit],
-  );
+  // HNSW applies the user/current-version filter after the ANN scan, so with a small share of the table it
+  // under-returns. Iterative scan keeps scanning until LIMIT matching rows are found (pgvector >= 0.8);
+  // relaxed_order may be slightly out of order, hence the outer re-sort by distance.
+  const vectorRows = await withTx(async (c) => {
+    await c.query('SET LOCAL hnsw.iterative_scan = relaxed_order');
+    await c.query('SET LOCAL hnsw.ef_search = 100');
+    await c.query('SET LOCAL hnsw.max_scan_tuples = 100000');
+    const r = await c.query<Row>(
+      `SELECT * FROM (
+         SELECT ${COLUMNS}, c.embedding <=> $2::vector AS dist ${FROM}
+         WHERE c.user_id = $1
+         ORDER BY c.embedding <=> $2::vector
+         LIMIT ${CANDIDATES}
+       ) t ORDER BY dist`,
+      [userId, lit],
+    );
+    return r.rows;
+  });
   const ftsRows = await query<Row>(
     `SELECT ${COLUMNS} ${FROM}, websearch_to_tsquery('english', $3) tsq
      WHERE c.user_id = $1 AND c.tsv @@ tsq
@@ -59,7 +76,9 @@ export async function search(userId: string, q: string, deps: { embedder: Embedd
   add(ftsRows);
 
   const terms = contentTerms(q);
-  return [...fused.values()]
+  const all = [...fused.values()];
+  const bestSimilarity = all.reduce((m, e) => Math.max(m, e.row.similarity), 0);
+  const results = all
     .sort((a, b) => b.score - a.score || a.row.chunk_id.localeCompare(b.row.chunk_id))
     .slice(0, k)
     .map(({ row, score }) => ({
@@ -77,4 +96,5 @@ export async function search(userId: string, q: string, deps: { embedder: Embedd
       termCoverage: termCoverage(terms, `${row.heading ?? ''} ${row.content}`),
       score,
     }));
+  return { results, bestSimilarity };
 }
