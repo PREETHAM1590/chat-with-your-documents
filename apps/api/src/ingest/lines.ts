@@ -13,7 +13,7 @@ const clean = (s: string): string => s.replace(/\u00AD/g, '').replace(/\s+/g, ' 
  * between items exceeds 1.5 x the line's average character width.
  */
 export function groupLines(items: PdfTextItem[]): Line[] {
-  const usable = items.flatMap(splitPadded).filter((i) => i.str.length > 0 && i.fontSize > 0 && Number.isFinite(i.x) && Number.isFinite(i.y));
+  const usable = normalise(items).flatMap(splitPadded);
   const sorted = [...usable].sort((a, b) => a.y - b.y || a.x - b.x);
   const groups: { y: number; fontSize: number; items: PdfTextItem[] }[] = [];
   for (const it of sorted) {
@@ -26,6 +26,25 @@ export function groupLines(items: PdfTextItem[]): Line[] {
     }
   }
   return groups.map(toLine).filter((l): l is Line => l !== null);
+}
+
+const validSize = (n: number): boolean => Number.isFinite(n) && n > 0;
+
+/**
+ * Repair degenerate items rather than drop their text: a missing font size
+ * (degenerate text matrix) takes the median size of the other items, a
+ * missing width is estimated as half an em per character. Only items with
+ * no usable position are dropped (pdf.ts counts and logs those).
+ */
+function normalise(items: PdfTextItem[]): PdfTextItem[] {
+  const placed = items.filter((i) => i.str.length > 0 && Number.isFinite(i.x) && Number.isFinite(i.y));
+  const sizes = placed.filter((i) => validSize(i.fontSize)).map((i) => i.fontSize);
+  const fallback = sizes.length ? median(sizes) : 10;
+  return placed.map((i) => {
+    const fontSize = validSize(i.fontSize) ? i.fontSize : fallback;
+    const width = validSize(i.width) ? i.width : i.str.length * 0.5 * fontSize;
+    return fontSize === i.fontSize && width === i.width ? i : { ...i, fontSize, width };
+  });
 }
 
 /**
@@ -105,70 +124,96 @@ export const lineText = (l: Line): string => l.cells.map((c) => c.text).join(' '
 export const lineStart = (l: Line): number => l.cells[0]!.x;
 export const lineEnd = (l: Line): number => Math.max(...l.cells.map((c) => c.x + c.width));
 
-const median = (xs: number[]): number => {
+function median(xs: number[]): number {
   const s = [...xs].sort((a, b) => a - b);
   return s.length ? s[Math.floor(s.length / 2)]! : 0;
-};
+}
 
 /**
- * Put a page's items into reading order. A page laid out in two prose
- * columns (an empty vertical gutter near the middle, both sides made of
- * long single-cell lines) is read left column first, then right column,
- * section by section between full-width lines such as a title. Any other
- * page is read top to bottom. Without this, line grouping would interleave
- * the two columns and every row would look like a two-cell table row.
+ * Put a page's items into reading order. A page laid out in prose columns
+ * (empty vertical gutters, every column made of long single-cell lines) is
+ * read column by column, section by section between full-width lines such
+ * as a title. The split is recursive, so three or more columns work. Any
+ * other page is read top to bottom. Without this, line grouping would
+ * interleave the columns and every row would look like a table row.
  */
 export function orderLines(items: PdfTextItem[], pageWidth: number): Line[] {
+  return orderRegion(normalise(items), 0, pageWidth).lines;
+}
+
+/** Lines of `items` (all within [lo, hi]) in reading order; `prose` = every column found is prose. */
+function orderRegion(items: PdfTextItem[], lo: number, hi: number): { lines: Line[]; prose: boolean } {
   const all = groupLines(items);
-  const gutter = findGutter(all, pageWidth);
-  if (gutter === null) return all;
+  const unsplit = { lines: all, prose: looksLikeProseColumn(all) };
+  const gutter = findGutter(all, lo, hi);
+  if (gutter === null) return unsplit;
 
   const left = items.filter((i) => i.x + i.width <= gutter.from);
   const right = items.filter((i) => i.x >= gutter.to);
   const sided = new Set([...left, ...right]);
   const spanning = items.filter((i) => !sided.has(i));
-  const L = groupLines(left);
-  const R = groupLines(right);
-  if (!looksLikeProseColumn(L) || !looksLikeProseColumn(R)) return all;
+  const L = orderRegion(left, lo, gutter.from);
+  const R = orderRegion(right, gutter.to, hi);
+  if (!L.prose || !R.prose) return unsplit;
 
-  // Full-width lines (a title, a footer) cut the page into sections; each
-  // section is read left column then right column. Every line lands in
-  // exactly one section, so no text can be dropped here.
+  // Full-width lines (a title, a footer) cut the region into sections; each
+  // section is read left side then right side. Every line lands in exactly
+  // one section, so no text can be dropped here.
   const S = groupLines(spanning);
   const section = (l: Line): number => S.filter((s) => s.y < l.y).length;
   const out: Line[] = [];
   for (let k = 0; k <= S.length; k++) {
-    out.push(...L.filter((l) => section(l) === k), ...R.filter((l) => section(l) === k));
+    out.push(...L.lines.filter((l) => section(l) === k), ...R.lines.filter((l) => section(l) === k));
     if (k < S.length) out.push(S[k]!);
   }
-  return out;
+  return { lines: out, prose: true };
 }
 
 /**
- * Widest x-range (>= 10pt) in the middle 30-70% of the page crossed by no
+ * Widest x-range (>= 10pt) in the middle 30-70% of a region crossed by no
  * cell, or by at most 10% of lines (a title or footer spanning both columns).
  * Cells, not items, so the gaps between words of a line do not look empty.
  */
-function findGutter(lines: Line[], pageWidth: number): { from: number; to: number } | null {
+function findGutter(lines: Line[], regionLo: number, regionHi: number): { from: number; to: number } | null {
   if (lines.length < 6) return null;
-  const lo = Math.floor(pageWidth * 0.3);
-  const hi = Math.ceil(pageWidth * 0.7);
+  const span = regionHi - regionLo;
+  const lo = Math.floor(regionLo + span * 0.3);
+  const hi = Math.ceil(regionLo + span * 0.7);
   const cover = new Array<number>(Math.max(0, hi - lo)).fill(0);
   for (const c of lines.flatMap((l) => l.cells)) {
     for (let x = Math.max(lo, Math.floor(c.x)); x < Math.min(hi, Math.ceil(c.x + c.width)); x++) cover[x - lo]! += 1;
   }
   const allowed = Math.max(1, Math.floor(lines.length * 0.1));
-  let best: { from: number; to: number } | null = null;
+  // Candidate gutters are runs of >= 10pt with at most `allowed` crossings.
+  // Within each, use only the least-covered core, so a line that just reaches
+  // into the gutter's edge stays in its column instead of becoming "spanning".
+  let best: { from: number; to: number; min: number } | null = null;
   let start = -1;
   for (let i = 0; i <= cover.length; i++) {
     const open = i < cover.length && cover[i]! <= allowed;
     if (open && start < 0) start = i;
     if (!open && start >= 0) {
-      if (i - start >= 10 && (!best || i - start > best.to - best.from)) best = { from: lo + start, to: lo + i };
+      if (i - start >= 10) {
+        const run = cover.slice(start, i);
+        const min = Math.min(...run);
+        let core = { from: 0, to: 0 };
+        let s0 = -1;
+        for (let k = 0; k <= run.length; k++) {
+          const atMin = k < run.length && run[k] === min;
+          if (atMin && s0 < 0) s0 = k;
+          if (!atMin && s0 >= 0) {
+            if (k - s0 > core.to - core.from) core = { from: s0, to: k };
+            s0 = -1;
+          }
+        }
+        const width = core.to - core.from;
+        const better = !best || min < best.min || (min === best.min && width > best.to - best.from);
+        if (width >= 6 && better) best = { from: lo + start + core.from, to: lo + start + core.to, min };
+      }
       start = -1;
     }
   }
-  return best;
+  return best && { from: best.from, to: best.to };
 }
 
 function looksLikeProseColumn(lines: Line[]): boolean {

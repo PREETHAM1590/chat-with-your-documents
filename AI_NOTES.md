@@ -30,3 +30,24 @@ A running log of things the AI assistant got wrong during this project, appended
 - **What the AI did:** To stop justified prose being split into cells (entry above), the AI made any pdfjs space item narrower than 4 average characters "bridge" the gap, keeping both sides in one cell. pdfjs actually emits a space item spanning the *whole* gap between table cells too, so in a tightly spaced table (cell gaps under ~20pt) the cells of each row would have been merged into one and the table lost.
 - **How it was caught:** The AI dumped pdfjs's items for the table fixture while reviewing the change and saw `" "` items 51-193pt wide between cells. A new unit test (a tight row `Pump | 12 | 1,240` with space items in the gaps) failed against the bridging rule.
 - **Fix:** Space items no longer affect cell splitting. Instead a line is treated as justified prose (never split into cells) when it has at least 3 word gaps that are all within 1.5x of each other and no wider than 2.5 average characters; table rows have uneven gaps. Both the justified test and the tight-table test pass.
+
+### 2026-12-10: PDF layout rules that review showed to be wrong on unseen layouts
+- **What the AI did:** Several rules the AI wrote for the PDF parser (Task 5) mishandled common layouts:
+  - **Cell-wrap rule:** merged real rows into the row above, so a group label "Asia" became "Germany Asia" and a sparse "2,000" row was appended into the Pumps row.
+  - **Body font size:** taken from all characters, so documents dominated by small-print tables turned every prose line into a heading, and wrapped-heading merging then made one giant heading.
+  - **Two-column split:** found only one gutter, so three-column prose was read as a table.
+  - **List markers:** missed Office symbol-font bullets (U+F0B7), "o", ticks and arrows.
+  - **Degenerate items:** items with font size 0 were silently dropped, and items with zero width were split word by word.
+  - **Second header line:** a units line under the header ("(USD m)") became data row 1.
+
+  While fixing the column split, the AI's first recursive version also pushed lines that reached into a gutter's edge into the "spanning" group, which reordered the last lines of a column.
+- **How it was caught:** A separate AI reviewer reproduced each problem with synthetic pdfjs items in probe scripts. The AI wrote a failing regression test for each problem before fixing it (22 failing at RED). The AI caught the gutter-edge reordering with the new three-column order test.
+- **Fix:**
+  - Wraps now need spacing clearly tighter than the row pitch, a non-first column and non-numeric text. Partial lines are otherwise kept as rows when the table continues below them.
+  - Body size is computed from non-table lines.
+  - Runs of 3 or more heading-size lines are treated as paragraphs, and heading merges are capped at 2 lines / 120 chars.
+  - Column splitting is recursive and uses the least-covered core of each gutter.
+  - Tables whose cells read like prose are rejected.
+  - Office bullets, plus any repeated 1-2 character first cell, count as list markers.
+  - Degenerate items are repaired, not dropped.
+  - A units line is folded into the header.

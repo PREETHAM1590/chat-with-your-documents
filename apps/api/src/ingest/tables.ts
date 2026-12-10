@@ -89,6 +89,22 @@ function buildTable(lines: Line[], run: Run, page: number): TableBlock {
     if (run.wraps.has(i) && last) cells.forEach((c, k) => c && (last[k] = last[k] ? `${last[k]} ${c}` : c));
     else out.push(cells);
   }
+  // A units line under the header ("", "(USD m)", "(%)") belongs to the header:
+  // no digits, empty first column, while most rows below carry numbers.
+  const second = out[1];
+  const numericBelow = out.slice(2).filter((r) => r.slice(1).some((c) => /\d/.test(c))).length;
+  if (
+    second &&
+    !run.wraps.has(run.start + 1) &&
+    second[0] === '' &&
+    second.some((c) => c !== '') &&
+    !second.some((c) => /\d/.test(c)) &&
+    numericBelow > 0 &&
+    numericBelow >= (out.length - 2) / 2
+  ) {
+    out[0] = out[0]!.map((h, k) => [h, second[k]].filter(Boolean).join(' '));
+    out.splice(1, 1);
+  }
   const [head, ...body] = out;
   const block: TableBlock = { kind: 'table', header: head!, rows: body, page, pageEnd: page };
   geometry.set(block, ref);
@@ -126,17 +142,59 @@ function isOffsetHeader(h: Line, rows: Line[], body: number): boolean {
   return new Set(hit).size === hit.length;
 }
 
-/** A first column made only of list markers ("1.", "•", "a)") is a list, not a table. */
-const LIST_MARKER = /^(?:[•◦▪▫‣⁃●○■□–—*+·-]|\(?\d{1,3}[.)]|\(?[a-z][.)]|\(?[ivx]{1,5}[.)])$/i;
+/**
+ * A first column made only of list markers is a list, not a table. Covers
+ * Word/Office symbol-font bullets (Private Use Area, e.g. U+F0B7), second-level
+ * "o", arrows, ticks and dashes, numbering like "1." "a)" "iv.".
+ */
+const LIST_MARKER = /^(?:[-•◦▪▫‣⁃●○■□◆◇❖➢➤►▶▸▹✓✔✗✘→⇒–—*+·o-]|\(?\d{1,3}[.)]|\(?[a-z][.)]|\(?[ivx]{1,5}[.)])$/i;
+
+function isListColumn(rows: Line[]): boolean {
+  const first = rows.map((l) => l.cells[0]!.text);
+  if (first.every((t) => LIST_MARKER.test(t))) return true;
+  // The same 1-2 character cell on every row is a marker, not data.
+  return first[0]!.length <= 2 && first.every((t) => t === first[0]);
+}
+
+/** Digits and no letters: an amount, count, percentage or date, never a wrapped word. */
+const isNumeric = (t: string): boolean => /\d/.test(t) && !/\p{L}/u.test(t);
+
+/** Cells that read like running prose: long, several words, mostly lowercase, no digits. */
+function isProseCell(t: string): boolean {
+  if (t.length < 25 || t.split(/\s+/).length < 3 || /\d/.test(t)) return false;
+  const letters = t.replace(/[^\p{L}]/gu, '');
+  return letters.length > 0 && letters.replace(/[^\p{Ll}]/gu, '').length / letters.length >= 0.7;
+}
+
+/** Every cell of `l` sits in a different column of `row` (start, end or centre within 4pt). */
+function fitsColumns(l: Line, row: Line): boolean {
+  if (l.cells.length >= row.cells.length) return false;
+  const used = new Set<number>();
+  return l.cells.every((c) => {
+    const k = row.cells.findIndex((r, i) => !used.has(i) && sameColumn(c, r));
+    if (k < 0) return false;
+    used.add(k);
+    return true;
+  });
+}
 
 /**
  * Runs of lines that form tables: >= 3 lines with >= 2 cells, each aligned
- * on >= 2 columns with the row above, median cell length <= 40 chars.
- * A one-line wrap of a cell (single tight line spacing, cells left-aligned
- * with columns of the row above) stays inside the run as part of that row.
+ * on >= 2 columns with the row above, median cell length <= 40 chars, not a
+ * list and not columns of prose. Inside a run, a line with fewer cells that
+ * all sit in columns of the row above is either:
+ * - a wrap of that row's cell text: spacing clearly tighter (<= 0.8x) than the
+ *   table's median row pitch, left-aligned in a column other than the first,
+ *   and not numeric; or
+ * - a row of its own (a group label such as "Asia", or a sparse row), kept
+ *   only when full rows of the table continue below it.
  */
 function tableRuns(lines: Line[], body: number): Run[] {
   const candidate = (l: Line): boolean => l.cells.length >= 2 && !isHeadingLine(l, body);
+  const near = (a: Line, b: Line): boolean => {
+    const gap = b.y - a.y;
+    return gap > 0 && gap <= 4 * Math.max(a.fontSize, b.fontSize);
+  };
   const runs: Run[] = [];
   let i = 0;
   while (i < lines.length) {
@@ -147,33 +205,50 @@ function tableRuns(lines: Line[], body: number): Run[] {
     let j = i + 1;
     let row = lines[i]!;
     const wraps = new Set<number>();
+    const pitches: number[] = [];
     while (j < lines.length) {
       const prev = lines[j - 1]!;
       const cur = lines[j]!;
-      const gap = cur.y - prev.y;
-      const size = Math.max(prev.fontSize, cur.fontSize);
-      if (candidate(cur) && gap > 0 && gap <= 4 * size && aligned(cur, row)) {
+      if (!near(prev, cur) || isHeadingLine(cur, body)) break;
+      if (candidate(cur) && aligned(cur, row)) {
+        if (prev === row) pitches.push(cur.y - prev.y);
         row = cur;
-      } else if (
-        !isHeadingLine(cur, body) &&
-        gap > 0 &&
-        gap <= 1.35 * size &&
-        cur.cells.length < row.cells.length &&
-        cur.cells.every((c) => row.cells.some((r) => Math.abs(c.x - r.x) <= ALIGN_TOLERANCE))
-      ) {
+        j++;
+        continue;
+      }
+      if (!fitsColumns(cur, row)) break;
+      const gap = cur.y - prev.y;
+      const isWrap =
+        pitches.length > 0 &&
+        gap <= 0.8 * median(pitches) &&
+        gap <= 1.35 * Math.max(prev.fontSize, cur.fontSize) &&
+        !cur.cells.some((c) => isNumeric(c.text)) &&
+        cur.cells.every((c) => row.cells.some((r, k) => k > 0 && Math.abs(c.x - r.x) <= ALIGN_TOLERANCE));
+      if (isWrap) {
         wraps.add(j);
-      } else break;
-      j++;
-    }
-    // A trailing line under the first column is more likely a note ("Source: ...") than a wrap.
-    while (wraps.has(j - 1) && lines[j - 1]!.cells.some((c) => Math.abs(c.x - row.cells[0]!.x) <= ALIGN_TOLERANCE)) {
-      wraps.delete(j - 1);
-      j--;
+        j++;
+        continue;
+      }
+      // Sparse rows: keep them only if a full row of this table follows.
+      let k = j;
+      while (k < lines.length && near(lines[k - 1]!, lines[k]!) && fitsColumns(lines[k]!, row)) k++;
+      const next = lines[k];
+      if (next && near(lines[k - 1]!, next) && candidate(next) && aligned(next, row)) {
+        j = k;
+        continue;
+      }
+      break;
     }
     const rowLines = lines.slice(i, j).filter((_, k) => !wraps.has(i + k));
-    const cells = rowLines.flatMap((l) => l.cells.map((c) => c.text.length));
-    const isList = rowLines.every((l) => LIST_MARKER.test(l.cells[0]!.text));
-    if (rowLines.length >= MIN_TABLE_LINES && median(cells) <= MAX_MEDIAN_CELL_CHARS && !isList) {
+    const texts = rowLines.flatMap((l) => l.cells.map((c) => c.text));
+    const proseCells = texts.filter(isProseCell).length;
+    const full = rowLines.filter(candidate).length;
+    if (
+      full >= MIN_TABLE_LINES &&
+      median(texts.map((t) => t.length)) <= MAX_MEDIAN_CELL_CHARS &&
+      proseCells < 0.5 * texts.length &&
+      !isListColumn(rowLines)
+    ) {
       const prevEnd = runs.at(-1)?.end ?? 0;
       const above = lines[i - 1];
       const start = i - 1 >= prevEnd && above && isOffsetHeader(above, rowLines, body) ? i - 1 : i;
@@ -194,7 +269,7 @@ function joinLines(lines: Line[], right: number): string {
   for (let k = 1; k < lines.length; k++) {
     const prev = lines[k - 1]!;
     const next = lineText(lines[k]!);
-    const short = lineEnd(prev) - left < 0.7 * full;
+    const short = lineEnd(prev) - left < 0.7 * full || LIST_MARKER.test(lines[k]!.cells[0]!.text);
     const hyphen = /(\S*)\p{L}-$/u.exec(text);
     if (short) text += `\n${next}`;
     else if (hyphen && /^\p{Ll}/u.test(next)) {
@@ -217,7 +292,22 @@ export function segmentPage(lines: Line[], page: number, bodyFontSize: number): 
   const inTable = new Map<number, Run>();
   for (const r of runs) inTable.set(r.start, r);
 
-  const prose = lines.filter((l, i) => !runs.some((r) => i >= r.start && i < r.end) && !isHeadingLine(l, bodyFontSize));
+  // Heading-size lines, except a run of 3+ same-size lines at line spacing:
+  // that is a paragraph set in a larger font, not a heading.
+  const isHead = lines.map((l) => isHeadingLine(l, bodyFontSize));
+  for (let a = 0; a < lines.length; ) {
+    let b = a + 1;
+    if (isHead[a]) {
+      while (b < lines.length && isHead[b] && Math.abs(lines[b]!.fontSize - lines[a]!.fontSize) < 0.5) {
+        const gap = lines[b]!.y - lines[b - 1]!.y;
+        if (gap <= 0 || gap > 1.6 * lines[b]!.fontSize) break;
+        b++;
+      }
+      if (b - a >= 3) for (let k = a; k < b; k++) isHead[k] = false;
+    }
+    a = b;
+  }
+  const prose = lines.filter((_, i) => !runs.some((r) => i >= r.start && i < r.end) && !isHead[i]);
   const isProse = new Set(prose);
   const proseGaps: number[] = [];
   for (let k = 1; k < lines.length; k++) {
@@ -233,6 +323,7 @@ export function segmentPage(lines: Line[], page: number, bodyFontSize: number): 
 
   const blocks: Block[] = [];
   let para: Line[] = [];
+  let headingLines = 0;
   const flush = (): void => {
     if (para.length) blocks.push({ kind: 'paragraph', text: joinLines(para, columnRight(para[0]!)), page });
     para = [];
@@ -247,15 +338,26 @@ export function segmentPage(lines: Line[], page: number, bodyFontSize: number): 
       continue;
     }
     const l = lines[i]!;
-    if (isHeadingLine(l, bodyFontSize)) {
+    if (isHead[i]) {
       flush();
       const prev = blocks.at(-1);
       const prevLine = lines[i - 1];
-      // A heading wrapped over two lines stays one heading.
+      const t = lineText(l);
+      // A heading wrapped over two lines stays one heading (at most 2 lines, 120 chars).
       const wrapped =
-        prevLine !== undefined && Math.abs(prevLine.fontSize - l.fontSize) < 0.5 && l.y - prevLine.y > 0 && l.y - prevLine.y <= 2 * l.fontSize;
-      if (prev?.kind === 'heading' && wrapped) prev.text += ` ${lineText(l)}`;
-      else blocks.push({ kind: 'heading', text: lineText(l), level: l.fontSize >= LEVEL1_RATIO * bodyFontSize ? 1 : 2, page });
+        isHead[i - 1] === true &&
+        headingLines === 1 &&
+        prevLine !== undefined &&
+        Math.abs(prevLine.fontSize - l.fontSize) < 0.5 &&
+        l.y - prevLine.y > 0 &&
+        l.y - prevLine.y <= 2 * l.fontSize;
+      if (prev?.kind === 'heading' && wrapped && prev.text.length + 1 + t.length <= MAX_HEADING_CHARS) {
+        prev.text += ` ${t}`;
+        headingLines = 2;
+      } else {
+        blocks.push({ kind: 'heading', text: t, level: l.fontSize >= LEVEL1_RATIO * bodyFontSize ? 1 : 2, page });
+        headingLines = 1;
+      }
       continue;
     }
     const last = para.at(-1);
@@ -268,6 +370,31 @@ export function segmentPage(lines: Line[], page: number, bodyFontSize: number): 
   }
   flush();
   return blocks;
+}
+
+/**
+ * Body font size: the most common size by characters, ignoring lines inside
+ * detected tables. Small-print tables can outweigh the prose; counting them
+ * would make every prose line look heading-sized.
+ */
+export function bodyFontSizeOf(pages: Line[][]): number {
+  const mode = (lines: Line[]): number | null => {
+    const weight = new Map<number, number>();
+    for (const l of lines) {
+      const size = Math.round(l.fontSize * 2) / 2;
+      weight.set(size, (weight.get(size) ?? 0) + lineText(l).length);
+    }
+    let best: number | null = null;
+    let bestWeight = 0;
+    for (const [size, w] of weight) if (w > bestWeight) [best, bestWeight] = [size, w];
+    return best;
+  };
+  const first = mode(pages.flat()) ?? 10;
+  const outside = pages.flatMap((lines) => {
+    const runs = tableRuns(lines, first);
+    return lines.filter((_, i) => !runs.some((r) => i >= r.start && i < r.end));
+  });
+  return mode(outside) ?? first;
 }
 
 const norm = (cells: string[]): string => cells.map((c) => c.toLowerCase().replace(/\s+/g, ' ').trim()).join('\u0001');
