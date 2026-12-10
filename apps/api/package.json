@@ -11,6 +11,7 @@
     "fixtures": "tsx scripts/make-fixtures.ts"
   },
   "dependencies": {
+    "@huggingface/transformers": "^4.3.2",
     "@rag/shared": "*",
     "bcryptjs": "^3.0.3",
     "bullmq": "^6.7.13",
