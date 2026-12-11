@@ -19,8 +19,9 @@ const config: NextConfig = {
     // uploads up to MAX_UPLOAD_MB (25 MB). The API enforces the real limit (413).
     proxyClientMaxBodySize: '64mb',
   },
-  // The browser only ever talks to Next; /api/* is proxied to the API. Next adds
-  // X-Forwarded-For (client IP) on this hop, which the API reads via TRUST_PROXY=1.
+  // The browser only ever talks to Next; /api/* is proxied to the API. Next's rewrite does not add the
+  // peer address itself: forward-client-ip.cjs (preloaded into the server) sets X-Forwarded-For from the
+  // TCP peer, and the API reads it via TRUST_PROXY=1.
   async rewrites() {
     return [{ source: '/api/:path*', destination: `${API_URL}/api/:path*` }];
   },
