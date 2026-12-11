@@ -42,7 +42,7 @@ export function MessageView({ message, onOpenCitation, streaming }: Props) {
       </div>
     );
   }
-  if (message.refused) {
+  if (message.refused || (!streaming && message.content === REFUSAL_TEXT)) {
     return (
       <div data-kind="refusal" className="max-w-[85%] rounded-lg border border-line bg-canvas px-3 py-2">
         <p className="whitespace-pre-wrap break-words font-medium">{message.content || REFUSAL_TEXT}</p>

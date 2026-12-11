@@ -10,9 +10,11 @@ type Props = {
   /** When set, uploads a new version of this document (compact "Replace" button). */
   documentId?: string;
   label?: string;
+  /** Accessible name for the file input (e.g. "Replace report.pdf"). */
+  ariaLabel?: string;
 };
 
-export function UploadZone({ onUploaded, documentId, label }: Props) {
+export function UploadZone({ onUploaded, documentId, label, ariaLabel }: Props) {
   const inputId = useId();
   const input = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -31,7 +33,7 @@ export function UploadZone({ onUploaded, documentId, label }: Props) {
       form.append('file', file);
       try {
         const res = await api<{ document: DocumentDTO; unchanged: boolean }>(
-          documentId ? `/documents/${documentId}/versions` : '/documents',
+          documentId ? `/documents/${encodeURIComponent(documentId)}/versions` : '/documents',
           { method: 'POST', body: form },
         );
         if (res.unchanged) setNotice(`${file.name}: identical to the current version, nothing changed.`);
@@ -52,8 +54,8 @@ export function UploadZone({ onUploaded, documentId, label }: Props) {
       </p>
       {errors.length > 0 && (
         <div role="alert" className="mt-2 space-y-1 text-sm text-danger">
-          {errors.map((e) => (
-            <p key={e}>{e}</p>
+          {errors.map((e, i) => (
+            <p key={`${i}-${e}`}>{e}</p>
           ))}
         </div>
       )}
@@ -68,7 +70,8 @@ export function UploadZone({ onUploaded, documentId, label }: Props) {
       type="file"
       accept={ACCEPT}
       multiple={!documentId}
-      className="sr-only"
+      className="peer sr-only"
+      aria-label={ariaLabel}
       onChange={(e) => void upload(Array.from(e.target.files ?? []))}
     />
   );
@@ -77,7 +80,7 @@ export function UploadZone({ onUploaded, documentId, label }: Props) {
     return (
       <span className="inline-block">
         {fileInput}
-        <label htmlFor={inputId} className="btn-quiet cursor-pointer focus-within:outline">
+        <label htmlFor={inputId} className="btn-quiet cursor-pointer peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-accent">
           {busy ? 'Uploading…' : (label ?? 'Replace')}
         </label>
         {status}
@@ -102,10 +105,10 @@ export function UploadZone({ onUploaded, documentId, label }: Props) {
         onDrop={onDrop}
         className={`rounded-lg border border-dashed px-4 py-6 text-center ${over ? 'border-accent bg-surface' : 'border-line'}`}
       >
-        {fileInput}
         <p>
           Drop files here or{' '}
-          <label htmlFor={inputId} className="link cursor-pointer focus-within:outline">
+          {fileInput}
+          <label htmlFor={inputId} className="link cursor-pointer peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-accent">
             choose files
           </label>
           .

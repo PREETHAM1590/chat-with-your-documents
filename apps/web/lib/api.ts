@@ -1,3 +1,5 @@
+import { redirectToLogin } from './nav';
+
 export class ApiError extends Error {
   constructor(
     public readonly code: string,
@@ -38,7 +40,7 @@ export async function api<T = void>(path: string, init: RequestInit & { json?: u
   if (!res.ok) {
     const err = await errorFromResponse(res);
     if (res.status === 401 && !path.startsWith('/auth/') && typeof window !== 'undefined') {
-      window.location.assign('/login');
+      redirectToLogin();
     }
     throw err;
   }

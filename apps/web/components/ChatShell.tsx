@@ -8,7 +8,7 @@ import { streamChat } from '../lib/sse';
 import { CitationPanel } from './CitationPanel';
 import { MessageView } from './MessageView';
 
-type Draft = { text: string; citations: CitationDTO[] };
+type Draft = { text: string; citations: CitationDTO[]; refused: boolean };
 
 export function ChatShell({ initialId }: { initialId?: string }) {
   const [conversations, setConversations] = useState<ConversationDTO[]>([]);
@@ -33,7 +33,7 @@ export function ChatShell({ initialId }: { initialId?: string }) {
 
   const loadConversation = useCallback(async (id: string, keepError = false) => {
     try {
-      const r = await api<{ conversation: ConversationDTO; messages: MessageDTO[] }>(`/conversations/${id}`);
+      const r = await api<{ conversation: ConversationDTO; messages: MessageDTO[] }>(`/conversations/${encodeURIComponent(id)}`);
       setMessages(r.messages);
       if (!keepError) setError(null);
     } catch (err) {
@@ -64,7 +64,7 @@ export function ChatShell({ initialId }: { initialId?: string }) {
 
   async function remove(id: string) {
     try {
-      await api(`/conversations/${id}`, { method: 'DELETE' });
+      await api(`/conversations/${encodeURIComponent(id)}`, { method: 'DELETE' });
       if (id === activeId) select(undefined);
       await loadList();
     } catch (err) {
@@ -81,11 +81,13 @@ export function ChatShell({ initialId }: { initialId?: string }) {
     setCitation(null);
     setStatus('Searching your documents…');
     setMessages((m) => [...m, { id: `local-${Date.now()}`, role: 'user', content: q, refused: false, removedReason: null, citations: [], createdAt: new Date().toISOString() }]);
-    setDraft({ text: '', citations: [] });
+    setDraft({ text: '', citations: [], refused: false });
     const ac = new AbortController();
     abort.current = ac;
     let convId = activeId;
     let failed = false;
+    let final: Draft | null = null;
+    const mirror: Draft = { text: '', citations: [], refused: false };
     const onEvent = (ev: SseEvent) => {
       switch (ev.type) {
         case 'meta':
@@ -95,12 +97,15 @@ export function ChatShell({ initialId }: { initialId?: string }) {
           break;
         case 'token':
           setStatus('Answering…');
+          mirror.text += ev.text;
           setDraft((d) => (d ? { ...d, text: d.text + ev.text } : d));
           break;
         case 'replace':
+          mirror.text = ev.text;
           setDraft((d) => (d ? { ...d, text: ev.text } : d));
           break;
         case 'citations':
+          mirror.citations = ev.citations;
           setDraft((d) => (d ? { ...d, citations: ev.citations } : d));
           break;
         case 'error':
@@ -108,6 +113,8 @@ export function ChatShell({ initialId }: { initialId?: string }) {
           setError(ev.message);
           break;
         case 'done':
+          mirror.refused = ev.refused;
+          setDraft((d) => (d ? { ...d, refused: ev.refused } : d));
           setStatus(ev.refused ? 'No answer found in your documents.' : 'Answer complete.');
           break;
       }
@@ -121,6 +128,12 @@ export function ChatShell({ initialId }: { initialId?: string }) {
       }
     }
     if (failed) setStatus('The answer failed.');
+    // Keep what was streamed on screen (instead of flashing empty) until the saved thread is re-read.
+    final = !failed && mirror.text ? mirror : null;
+    if (final) {
+      const f = final;
+      setMessages((m) => [...m, { id: `local-a-${Date.now()}`, role: 'assistant', content: f.text, refused: f.refused, removedReason: null, citations: f.citations, createdAt: new Date().toISOString() }]);
+    }
     setDraft(null);
     // Re-read the saved thread so ids, timestamps and the stored citations are what the server has.
     if (convId) await loadConversation(convId, failed);
@@ -153,7 +166,7 @@ export function ChatShell({ initialId }: { initialId?: string }) {
               >
                 {c.title}
               </button>
-              <button type="button" onClick={() => void remove(c.id)} aria-label={`Delete conversation ${c.title}`} className="rounded px-1 text-xs text-muted hover:text-danger">
+              <button type="button" onClick={() => void remove(c.id)} disabled={busy} aria-label={`Delete conversation ${c.title}`} className="rounded px-1 text-xs text-muted hover:text-danger disabled:opacity-50">
                 Delete
               </button>
             </li>
@@ -162,6 +175,19 @@ export function ChatShell({ initialId }: { initialId?: string }) {
       </nav>
 
       <section aria-label="Conversation" className="flex min-w-0 flex-1 flex-col">
+        <div className="border-b border-line bg-surface p-2 md:hidden">
+          <label htmlFor="conversation-picker" className="sr-only">
+            Conversation
+          </label>
+          <select id="conversation-picker" className="input" disabled={busy} value={activeId ?? ''} onChange={(e) => select(e.target.value || undefined)}>
+            <option value="">New conversation</option>
+            {conversations.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.title}
+              </option>
+            ))}
+          </select>
+        </div>
         <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-4">
           {messages.length === 0 && !draft && (
             <p className="mx-auto mt-12 max-w-md text-center text-muted">Ask a question about your uploaded documents. Answers come only from your files, with citations.</p>
@@ -171,7 +197,7 @@ export function ChatShell({ initialId }: { initialId?: string }) {
           ))}
           {draft && (
             <MessageView
-              message={{ role: 'assistant', content: draft.text, refused: false, removedReason: null, citations: draft.citations }}
+              message={{ role: 'assistant', content: draft.text, refused: draft.refused, removedReason: null, citations: draft.citations }}
               onOpenCitation={setCitation}
               streaming
             />

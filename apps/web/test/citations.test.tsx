@@ -45,7 +45,7 @@ describe('splitMarkers', () => {
 });
 
 describe('MessageView citations', () => {
-  it('renders [S#] as a chip with document name and page, opening the citation panel with the verbatim snippet', async () => {
+  it('renders [S#] as a chip with document name and page (panel opening is covered in fixes.test.tsx)', async () => {
     const onOpen = (c: CitationDTO) => c;
     render(<MessageView message={msg()} onOpenCitation={onOpen} />);
     const chip = screen.getByRole('button', { name: /table-report\.pdf.*page 2/i });

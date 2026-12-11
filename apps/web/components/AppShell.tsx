@@ -4,7 +4,8 @@ import { usePathname } from 'next/navigation';
 import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
 import type { UserDTO } from '@rag/shared';
-import { api } from '../lib/api';
+import { api, ApiError } from '../lib/api';
+import { redirectToLogin } from '../lib/nav';
 import { AccountMenu } from './AccountMenu';
 import { MockBanner } from './MockBanner';
 
@@ -12,11 +13,15 @@ export function AppShell({ children }: { children: ReactNode }) {
   const pathname = usePathname();
   const [user, setUser] = useState<UserDTO | null>(null);
   const [provider, setProvider] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   useEffect(() => {
     api<{ user: UserDTO }>('/auth/me')
       .then((r) => setUser(r.user))
-      .catch(() => window.location.assign('/login'));
+      .catch((err: unknown) => {
+        if (err instanceof ApiError && err.status === 401) redirectToLogin();
+        else setLoadError(err instanceof ApiError ? err.message : 'Could not load your account.');
+      });
     api<{ llmProvider: string }>('/meta')
       .then((m) => setProvider(m.llmProvider))
       .catch(() => {});
@@ -43,7 +48,15 @@ export function AppShell({ children }: { children: ReactNode }) {
         </nav>
         {user && <AccountMenu user={user} />}
       </header>
-      <div className="min-h-0 flex-1 overflow-auto">{user ? children : <p className="p-6 text-muted">Loading…</p>}</div>
+      <div className="min-h-0 flex-1 overflow-auto">{user ? (
+          children
+        ) : loadError ? (
+          <p role="alert" className="p-6 text-danger">
+            {loadError} Reload the page to try again.
+          </p>
+        ) : (
+          <p className="p-6 text-muted">Loading…</p>
+        )}</div>
     </div>
   );
 }

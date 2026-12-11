@@ -1,5 +1,6 @@
 import type { ChatRequest, SseEvent } from '@rag/shared';
 import { ApiError, errorFromResponse } from './api';
+import { redirectToLogin } from './nav';
 
 /**
  * Incremental parser for the API's SSE stream: `data: <json>` events separated by a blank line.
@@ -46,15 +47,24 @@ export async function streamChat(body: ChatRequest, onEvent: (e: SseEvent) => vo
     if ((err as Error)?.name === 'AbortError') throw err;
     throw new ApiError('NETWORK', 'Could not reach the server. Check your connection and try again.');
   }
-  if (!res.ok) throw await errorFromResponse(res);
+  if (!res.ok) {
+    const err = await errorFromResponse(res);
+    if (res.status === 401) redirectToLogin();
+    throw err;
+  }
   if (!res.body) throw new ApiError('NO_STREAM', 'The server sent no response body.');
   const reader = res.body.getReader();
   const decoder = new TextDecoder();
-  const parser = createSseParser(onEvent);
+  let finished = false;
+  const parser = createSseParser((e) => {
+    if (e.type === 'done' || e.type === 'error') finished = true;
+    onEvent(e);
+  });
   for (;;) {
     const { done, value } = await reader.read();
     if (done) break;
     parser.push(decoder.decode(value, { stream: true }));
   }
   parser.push(decoder.decode() + '\n\n');
+  if (!finished) throw new ApiError('INTERRUPTED', 'The answer was interrupted. Please try again.');
 }

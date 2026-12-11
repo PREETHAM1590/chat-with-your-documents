@@ -1,10 +1,11 @@
 'use client';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import type { UserDTO } from '@rag/shared';
 import { api, ApiError } from '../lib/api';
 
 export function AccountMenu({ user }: { user: UserDTO }) {
+  const trigger = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const [email, setEmail] = useState('');
@@ -30,8 +31,17 @@ export function AccountMenu({ user }: { user: UserDTO }) {
   }
 
   return (
-    <div className="relative">
-      <button type="button" className="btn-quiet" aria-expanded={open} aria-controls="account-panel" onClick={() => setOpen((o) => !o)}>
+    <div
+      className="relative"
+      onKeyDown={(e) => {
+        if (e.key === 'Escape' && open) {
+          setOpen(false);
+          setConfirming(false);
+          trigger.current?.focus();
+        }
+      }}
+    >
+      <button ref={trigger} type="button" className="btn-quiet" aria-expanded={open} aria-controls="account-panel" onClick={() => setOpen((o) => !o)}>
         {user.email}
       </button>
       {open && (

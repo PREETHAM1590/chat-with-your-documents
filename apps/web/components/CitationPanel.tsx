@@ -21,7 +21,7 @@ export function CitationPanel({ citation, onClose }: { citation: CitationDTO; on
         <p className="text-muted">This answer was based on an older version of the document.</p>
       )}
       <blockquote className="whitespace-pre-wrap break-words border-l-2 border-accent bg-canvas px-3 py-2">{citation.snippet}</blockquote>
-      <a className="link self-start" href={`/api/documents/${citation.documentId}/file`}>
+      <a className="link self-start" href={`/api/documents/${encodeURIComponent(citation.documentId)}/file`}>
         Download current file
       </a>
     </aside>

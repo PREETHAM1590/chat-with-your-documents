@@ -1,5 +1,5 @@
 'use client';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
 import { DELETE_ALL_PHRASE } from '@rag/shared';
 import type { DocumentDTO } from '@rag/shared';
@@ -14,15 +14,16 @@ export default function DocumentsPage() {
   const [confirmAll, setConfirmAll] = useState(false);
   const [phrase, setPhrase] = useState('');
   const [allError, setAllError] = useState<string | null>(null);
-  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (): Promise<boolean> => {
     try {
       const r = await api<{ documents: DocumentDTO[] }>('/documents');
       setDocs(r.documents);
       setLoadError(null);
+      return true;
     } catch (err) {
       setLoadError(err instanceof ApiError ? err.message : 'Could not load documents.');
+      return false;
     }
   }, []);
 
@@ -30,13 +31,26 @@ export default function DocumentsPage() {
     void load();
   }, [load]);
 
-  // Poll every 2 s while any latest version is still queued or processing.
+  // Poll every 2 s while any latest version is still queued or processing. A failed refresh does not
+  // stop the loop: it backs off (up to 10 s) and keeps trying until it succeeds or nothing is pending.
   const pending = docs?.some((d) => isInProgress(d.latest)) ?? false;
   useEffect(() => {
     if (!pending) return;
-    timer.current = setTimeout(() => void load(), 2000);
-    return () => clearTimeout(timer.current);
-  }, [pending, docs, load]);
+    let stopped = false;
+    let delay = 2000;
+    let timer: ReturnType<typeof setTimeout>;
+    const tick = async () => {
+      const ok = await load();
+      if (stopped) return;
+      delay = ok ? 2000 : Math.min(delay * 2, 10_000);
+      timer = setTimeout(() => void tick(), delay);
+    };
+    timer = setTimeout(() => void tick(), delay);
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+    };
+  }, [pending, load]);
 
   async function deleteAll(e: FormEvent) {
     e.preventDefault();
@@ -57,7 +71,7 @@ export default function DocumentsPage() {
       <UploadZone onUploaded={() => void load()} />
       {loadError && (
         <p role="alert" className="text-sm text-danger">
-          {loadError}
+          {docs && pending ? "Couldn't refresh status — retrying." : loadError}
         </p>
       )}
       {docs === null && !loadError ? <p className="text-muted">Loading…</p> : docs && <DocumentTable documents={docs} onChanged={() => void load()} />}

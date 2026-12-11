@@ -1,5 +1,5 @@
 'use client';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { DocumentDTO } from '@rag/shared';
 import { api, ApiError } from '../lib/api';
 import { formatDateTime, formatSize } from '../lib/format';
@@ -12,12 +12,27 @@ function Row({ doc, onChanged }: { doc: DocumentDTO; onChanged: () => void }) {
   const [confirming, setConfirming] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const latest = doc.latest;
+  const deleteBtn = useRef<HTMLButtonElement>(null);
+  const restoreFocus = useRef(false);
+  const id = encodeURIComponent(doc.id);
+
+  // Closing the confirmation (Escape / Cancel) puts focus back on the button that opened it.
+  useEffect(() => {
+    if (!confirming && restoreFocus.current) {
+      restoreFocus.current = false;
+      deleteBtn.current?.focus();
+    }
+  }, [confirming]);
+  const cancel = () => {
+    restoreFocus.current = true;
+    setConfirming(false);
+  };
   const answeringFromOlder = doc.current && doc.current.id !== latest.id;
 
   async function remove() {
     setError(null);
     try {
-      await api(`/documents/${doc.id}`, { method: 'DELETE' });
+      await api(`/documents/${id}`, { method: 'DELETE' });
       onChanged();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Delete failed.');
@@ -56,26 +71,33 @@ function Row({ doc, onChanged }: { doc: DocumentDTO; onChanged: () => void }) {
       </td>
       <td className="px-3 py-2">
         {confirming ? (
-          <div role="alertdialog" aria-label={`Delete ${doc.name}`} className="space-y-1 text-sm">
+          <div
+            role="alertdialog"
+            aria-label={`Delete ${doc.name}`}
+            className="space-y-1 text-sm"
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') cancel();
+            }}
+          >
             <p>Delete this document and every version? Answers that cited it will be removed.</p>
             <div className="flex gap-2">
               <button type="button" className="btn-danger" onClick={() => void remove()}>
                 Delete
               </button>
-              <button type="button" className="btn-quiet" onClick={() => setConfirming(false)}>
+              <button type="button" className="btn-quiet" autoFocus onClick={cancel}>
                 Cancel
               </button>
             </div>
           </div>
         ) : (
           <div className="flex flex-wrap items-start gap-2">
-            <UploadZone documentId={doc.id} label="Replace" onUploaded={onChanged} />
+            <UploadZone documentId={doc.id} label="Replace" ariaLabel={`Replace ${doc.name}`} onUploaded={onChanged} />
             {doc.current && (
-              <a className="btn-quiet" href={`/api/documents/${doc.id}/file`} aria-label={`Download ${doc.name}`}>
+              <a className="btn-quiet" href={`/api/documents/${id}/file`} aria-label={`Download ${doc.name}`}>
                 Download
               </a>
             )}
-            <button type="button" className="btn-quiet text-danger" onClick={() => setConfirming(true)} aria-label={`Delete ${doc.name}`}>
+            <button ref={deleteBtn} type="button" className="btn-quiet text-danger" onClick={() => setConfirming(true)} aria-label={`Delete ${doc.name}`}>
               Delete
             </button>
           </div>
