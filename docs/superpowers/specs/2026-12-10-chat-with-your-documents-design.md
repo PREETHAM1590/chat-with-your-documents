@@ -177,6 +177,8 @@ behaviour.
 
 ### 5.5 Retrieval and answering (R1, R5)
 
+> Update: the answer model is now DeepSeek (`DEEPSEEK_API_KEY`, default `deepseek-v4-pro`); this section and the rest of the spec are kept as originally written and name Claude as the model of the time.
+
 - Query → embed (bge query prefix) → **hybrid**: vector top 30 (cosine) and
   FTS top 30 (`websearch_to_tsquery`), both `WHERE user_id = $1` and joined to
   current versions only. Fuse with reciprocal rank fusion; keep top 8.
