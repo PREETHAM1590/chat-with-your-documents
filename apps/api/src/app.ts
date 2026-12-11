@@ -25,6 +25,8 @@ export type AppDeps = {
   rateLimit?: boolean;
   /** Test hook: SSE heartbeat interval (default 15 s). */
   chatHeartbeatMs?: number;
+  /** Overrides config.trustProxy (Express 'trust proxy'); used by tests. */
+  trustProxy?: number | boolean | string;
   /** Test hook: capture log output. */
   logger?: import('pino').Logger;
 };
@@ -33,6 +35,9 @@ export function createApp(deps: AppDeps): Express {
   const app = express();
   const limitsOn = !(config.nodeEnv === 'test' && deps.rateLimit === false);
 
+  // Behind the web container's rewrite the peer is always the proxy; trusting its X-Forwarded-For hop
+  // is what keeps the per-IP auth limiter per client instead of global.
+  app.set('trust proxy', deps.trustProxy ?? config.trustProxy);
   app.use(helmet());
   app.use(pinoHttp({ logger: deps.logger ?? defaultLogger, autoLogging: { ignore: (req) => req.url === '/api/health' } }));
   app.use(express.json({ limit: '100kb' }));

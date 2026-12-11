@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
 import { loadConfig } from '../../src/config';
 
 const base = {
@@ -45,6 +47,57 @@ describe('loadConfig', () => {
       filesDir: './data/files',
       minSimilarity: 0.5,
       embeddingModel: 'Xenova/bge-small-en-v1.5',
+    });
+  });
+
+  describe('TRUST_PROXY', () => {
+    it('defaults to 0 hops (false): X-Forwarded-For is not trusted without opt-in', () => {
+      expect(loadConfig({ ...base }).trustProxy).toBe(false);
+      expect(loadConfig({ ...base, TRUST_PROXY: '' }).trustProxy).toBe(false);
+      expect(loadConfig({ ...base, TRUST_PROXY: '0' }).trustProxy).toBe(false);
+      expect(loadConfig({ ...base, TRUST_PROXY: 'false' }).trustProxy).toBe(false);
+    });
+
+    it('parses a hop count as a number', () => {
+      expect(loadConfig({ ...base, TRUST_PROXY: '1' }).trustProxy).toBe(1);
+      expect(loadConfig({ ...base, TRUST_PROXY: '2' }).trustProxy).toBe(2);
+    });
+
+    it('passes address lists / named ranges through as strings', () => {
+      expect(loadConfig({ ...base, TRUST_PROXY: 'loopback, 10.0.0.0/8' }).trustProxy).toBe('loopback, 10.0.0.0/8');
+    });
+
+    it('rejects "true" (trusts every hop, so any client could spoof its IP) and negatives', () => {
+      expect(() => loadConfig({ ...base, TRUST_PROXY: 'true' })).toThrow(/TRUST_PROXY/);
+      expect(() => loadConfig({ ...base, TRUST_PROXY: '-1' })).toThrow(/TRUST_PROXY/);
+    });
+  });
+
+  describe('JWT_SECRET placeholder', () => {
+    const example = readFileSync(path.join(__dirname, '..', '..', '..', '..', '.env.example'), 'utf8');
+    const placeholder = /^JWT_SECRET=(.*)$/m.exec(example)![1]!.trim();
+
+    it('the .env.example placeholder is long enough to look valid...', () => {
+      expect(placeholder.length).toBeGreaterThanOrEqual(32);
+    });
+
+    it('...but is rejected when NODE_ENV=production, without echoing it', () => {
+      let msg = '';
+      try {
+        loadConfig({ ...base, NODE_ENV: 'production', JWT_SECRET: placeholder });
+      } catch (e) {
+        msg = String((e as Error).message);
+      }
+      expect(msg).toMatch(/JWT_SECRET/);
+      expect(msg).not.toContain(placeholder);
+    });
+
+    it('is tolerated outside production (local dev copies .env.example)', () => {
+      expect(loadConfig({ ...base, NODE_ENV: 'development', JWT_SECRET: placeholder }).jwtSecret).toBe(placeholder);
+    });
+
+    it('a real random secret is accepted in production', () => {
+      expect(loadConfig({ ...base, NODE_ENV: 'production', JWT_SECRET: 'a1b2c3d4'.repeat(8) }).nodeEnv).toBe('production');
     });
   });
 });

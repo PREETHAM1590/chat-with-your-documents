@@ -3,6 +3,24 @@ import { z } from 'zod';
 const emptyToUndefined = (v: unknown) => (typeof v === 'string' && v.trim() === '' ? undefined : v);
 const opt = <T extends z.ZodType>(schema: T) => z.preprocess(emptyToUndefined, schema.optional());
 
+/** Express 'trust proxy' value: hop count, or an address/range list. 'true' (trust everything) is rejected. */
+const trustProxy = z.preprocess(
+  emptyToUndefined,
+  z
+    .string()
+    .trim()
+    .refine((v) => v !== 'true' && !/^-/.test(v), 'TRUST_PROXY must be a hop count or an address list')
+    .transform((v): number | boolean | string => {
+      if (v === 'false' || v === '0') return false;
+      if (/^\d+$/.test(v)) return Number(v);
+      return v;
+    })
+    .default(false),
+);
+
+/** The .env.example value (and anything like it) must never sign tokens in production. */
+const PLACEHOLDER_SECRET = /^change-?me/i;
+
 const EnvSchema = z.object({
   NODE_ENV: z.preprocess(emptyToUndefined, z.enum(['development', 'test', 'production']).default('development')),
   PORT: z.preprocess(emptyToUndefined, z.coerce.number().int().min(1).max(65535).default(4000)),
@@ -17,6 +35,11 @@ const EnvSchema = z.object({
   MIN_SIMILARITY: z.preprocess(emptyToUndefined, z.coerce.number().min(0).max(1).default(0.5)),
   EMBEDDING_MODEL: z.preprocess(emptyToUndefined, z.string().default('Xenova/bge-small-en-v1.5')),
   WEB_ORIGIN: z.preprocess(emptyToUndefined, z.string().default('http://localhost:3000')),
+  TRUST_PROXY: trustProxy,
+}).superRefine((e, ctx) => {
+  if (e.NODE_ENV === 'production' && PLACEHOLDER_SECRET.test(e.JWT_SECRET)) {
+    ctx.addIssue({ code: 'custom', path: ['JWT_SECRET'], message: 'placeholder secret not allowed in production' });
+  }
 });
 
 export interface Config {
@@ -33,6 +56,8 @@ export interface Config {
   minSimilarity: number;
   embeddingModel: string;
   webOrigin: string;
+  /** Value for Express 'trust proxy' (false = do not trust X-Forwarded-For). */
+  trustProxy: number | boolean | string;
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv): Config {
@@ -61,6 +86,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     minSimilarity: e.MIN_SIMILARITY,
     embeddingModel: e.EMBEDDING_MODEL,
     webOrigin: e.WEB_ORIGIN,
+    trustProxy: e.TRUST_PROXY,
   };
 }
 
