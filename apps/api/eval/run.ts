@@ -1,5 +1,5 @@
 // Evaluation runner: real parsers/chunker, real local embedder (Xenova/bge-small-en-v1.5), real Postgres
-// search + gate, and the extractive mock answerer. Claude mode runs only when ANTHROPIC_API_KEY is set.
+// search + gate, and the extractive mock answerer. DeepSeek mode runs only when DEEPSEEK_API_KEY is set.
 //
 //   npm run eval -w apps/api            (needs `docker compose up -d postgres`)
 //
@@ -14,14 +14,14 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const ADMIN_URL = process.env.EVAL_ADMIN_DATABASE_URL || 'postgres://rag:rag@localhost:5432/rag';
 const EVAL_DB = 'rag_eval';
 const REPORT_PATH = join(HERE, '..', '..', '..', 'docs', 'eval', 'REPORT.md');
-const ANTHROPIC_KEY = process.env.ANTHROPIC_API_KEY || undefined;
+const DEEPSEEK_KEY = process.env.DEEPSEEK_API_KEY || undefined;
 
 process.env.NODE_ENV = 'test'; // lets the app skip rate limiting (no Redis needed)
 process.env.DATABASE_URL = `postgres://rag:rag@localhost:5432/${EVAL_DB}`;
 process.env.REDIS_URL = 'redis://localhost:6379/2';
 process.env.JWT_SECRET ??= 'eval-secret-eval-secret-eval-secret-123456';
 process.env.LLM_PROVIDER = 'mock';
-process.env.ANTHROPIC_API_KEY = '';
+process.env.DEEPSEEK_API_KEY = '';
 const FILES_DIR = mkdtempSync(join(tmpdir(), 'rag-eval-files-'));
 process.env.FILES_DIR = FILES_DIR;
 
@@ -96,7 +96,7 @@ async function main(): Promise<void> {
   const { getLocalEmbedder } = await import('../src/embeddings/local');
   const { ingestVersion } = await import('../src/ingest/pipeline');
   const { MockLlm } = await import('../src/answer/mock');
-  const { AnthropicLlm } = await import('../src/answer/anthropic');
+  const { DeepSeekLlm } = await import('../src/answer/deepseek');
   const { extractCitations } = await import('../src/answer/citations');
   const { search } = await import('../src/retrieval/search');
   const { passesGate, MIN_TERM_COVERAGE } = await import('../src/retrieval/gate');
@@ -256,10 +256,10 @@ async function main(): Promise<void> {
   const consistent = used === undefined || (used.falseAnswers === agg.falseAnswers && used.falseRefusals === agg.falseRefusals && used.wrongAnswers === agg.wrongAnswers);
   if (!consistent) console.warn('WARNING: sweep at the used threshold does not match the end-to-end run');
 
-  // --- optional Claude mode ------------------------------------------------------------------
-  let claudeSection = 'NOT RUN (no ANTHROPIC_API_KEY in the environment of this run; no Claude-mode numbers exist).';
-  if (ANTHROPIC_KEY) {
-    const llm = new AnthropicLlm(ANTHROPIC_KEY, process.env.ANTHROPIC_MODEL || 'claude-sonnet-5-5');
+  // --- optional DeepSeek mode ------------------------------------------------------------------
+  let deepseekSection = 'NOT RUN (no DEEPSEEK_API_KEY in the environment of this run; no DeepSeek-mode numbers exist).';
+  if (DEEPSEEK_KEY) {
+    const llm = new DeepSeekLlm(DEEPSEEK_KEY, process.env.DEEPSEEK_MODEL || 'deepseek-v4-pro');
     let ok = 0, refusedOk = 0, nAns = 0, nRef = 0;
     const lines: string[] = [];
     for (const r of rows) {
@@ -280,11 +280,11 @@ async function main(): Promise<void> {
         else lines.push(`- ${r.q.id}: expected refusal, got an answer`);
       }
     }
-    claudeSection = `Model ${process.env.ANTHROPIC_MODEL || 'claude-sonnet-5-5'}: answer accuracy ${pct(ok, nAns)}, refusal accuracy ${pct(refusedOk, nRef)} (substring scoring only).\n${lines.join('\n')}`;
+    deepseekSection = `Model ${process.env.DEEPSEEK_MODEL || 'deepseek-v4-pro'}: answer accuracy ${pct(ok, nAns)}, refusal accuracy ${pct(refusedOk, nRef)} (substring scoring only).\n${lines.join('\n')}`;
   }
 
   const report = buildReport({
-    rows, agg, sweep, threshold, consistent, chunkSummary, riskChunks, v1Retrieved, v1ChunksInDb, claudeSection,
+    rows, agg, sweep, threshold, consistent, chunkSummary, riskChunks, v1Retrieved, v1ChunksInDb, deepseekSection,
     answerable, mustRefuse, unans, off, pct, REFUSAL_TEXT, MIN_TERM_COVERAGE,
   });
   mkdirSync(dirname(REPORT_PATH), { recursive: true });
@@ -297,7 +297,7 @@ async function main(): Promise<void> {
 function buildReport(x: {
   rows: Row[]; agg: Record<string, number>; sweep: { t: number; ansCorrect: number; falseRefusals: number; wrongAnswers: number; falseAnswers: number; gateLeaks: number; simOnlyLeaks: number; f1: number }[];
   threshold: number; consistent: boolean; chunkSummary: Map<string, { chunks: number; tables: number; versions: Set<number> }>; riskChunks: { page_start: number | null; kind: string; content: string }[];
-  v1Retrieved: number; v1ChunksInDb: number; claudeSection: string; answerable: Row[]; mustRefuse: Row[]; unans: Row[]; off: Row[];
+  v1Retrieved: number; v1ChunksInDb: number; deepseekSection: string; answerable: Row[]; mustRefuse: Row[]; unans: Row[]; off: Row[];
   pct: (n: number, d: number) => string; REFUSAL_TEXT: string; MIN_TERM_COVERAGE: number;
 }): string {
   const { rows, agg, sweep, threshold, pct } = x;
@@ -309,7 +309,7 @@ function buildReport(x: {
   out.push('## Setup', '');
   out.push(
     `- Real pipeline: pdfjs/markdown/text parsers, the production chunker, the local \`Xenova/bge-small-en-v1.5\` embedder (CLS pooling, normalized, query prefix), Postgres 16 + pgvector (vector top 30 + FTS top 30, RRF k=60, top 8), the shipped gate, \`answerQuestion\` and citation validation.`,
-    `- Answerer: **mock** (extractive, no model call). Claude mode: ${x.claudeSection.split('\n')[0]}`,
+    `- Answerer: **mock** (extractive, no model call). DeepSeek mode: ${x.deepseekSection.split('\n')[0]}`,
     `- Corpus: ${x.chunkSummary.size} documents (one user, database \`rag_eval\`, recreated per run). Questions: ${rows.length} (${x.answerable.length} answerable, ${x.unans.length} unanswerable-but-related, ${x.off.length} off-topic).`,
     `- Metric definitions. **Answer accuracy**: the answer is not a refusal, contains every \`mustInclude\` fragment and none of \`mustNotInclude\`. **Citation well-formed**: a citation names the expected document (and page when given) and its snippet is verbatim text of the cited chunk (each snippet line occurs in it). **Citation supports answer** (stricter): a citation names the expected document and the cited chunk text contains at least one \`mustInclude\` fragment.`,
     `- Threshold used for the end-to-end run: \`MIN_SIMILARITY=${threshold}\`.`, '',
@@ -387,11 +387,11 @@ function buildReport(x: {
   out.push('```', '');
 
   out.push('## Findings', '', readFileSync(join(HERE, 'findings.md'), 'utf8').trim(), '');
-  out.push('## Claude mode', '', x.claudeSection, '');
+  out.push('## DeepSeek mode', '', x.deepseekSection, '');
   out.push('## Limitations', '');
   out.push(
-    '- The mock answerer is extractive: it copies the best-matching sentence or table row. This eval therefore measures retrieval, the gate, citation plumbing and extraction; it says nothing about answer quality, synthesis or prompt-injection resistance of Claude.',
-    '- Claude mode was not run (no API key available). No Claude-mode numbers are reported.',
+    '- The mock answerer is extractive: it copies the best-matching sentence or table row. This eval therefore measures retrieval, the gate, citation plumbing and extraction; it says nothing about answer quality, synthesis or prompt-injection resistance of DeepSeek.',
+    '- DeepSeek mode was not run (no API key available). No DeepSeek-mode numbers are reported.',
     `- Small corpus (${x.chunkSummary.size} short documents, ${rows.length} questions), written by the implementer and partly synthetic (PDFs generated with pdfkit). Percentages move by several points per question; thresholds tuned on 30 questions are indicative, not statistically robust. The corpus has no scanned or very long documents.`,
     '- The questions were written before seeing results and were not edited afterwards to fit them.',
     '',

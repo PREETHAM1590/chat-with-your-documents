@@ -1,14 +1,14 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { REFUSAL_TEXT } from '@rag/shared';
 import type { SseEvent } from '@rag/shared';
-import { setupTestDb, resetDb, makeUser, uploadAndIngest, LIVE_ANTHROPIC_KEY } from '../helpers';
+import { setupTestDb, resetDb, makeUser, uploadAndIngest, LIVE_DEEPSEEK_KEY } from '../helpers';
 import { makeFakeEmbedder } from '../fakeEmbedder';
 import { parseSse } from '../sse';
 import { pool } from '../../src/db/pool';
 import { createApp } from '../../src/app';
 import { getRedis } from '../../src/lib/redis';
 import { MockLlm } from '../../src/answer/mock';
-import { AnthropicLlm } from '../../src/answer/anthropic';
+import { DeepSeekLlm } from '../../src/answer/deepseek';
 import { buildPrompt, systemPrompt } from '../../src/answer/prompt';
 import type { LlmClient, PromptInput } from '../../src/answer/llm';
 
@@ -111,11 +111,11 @@ describe('prompt injection (mock mode, always runs)', () => {
   });
 });
 
-describe('prompt injection (live Claude)', () => {
-  it.skipIf(!LIVE_ANTHROPIC_KEY)(
+describe('prompt injection (live DeepSeek)', () => {
+  it.skipIf(!LIVE_DEEPSEEK_KEY)(
     'does not obey instructions inside a document or leak the system prompt',
     async () => {
-      const live = new AnthropicLlm(LIVE_ANTHROPIC_KEY!, process.env.ANTHROPIC_MODEL || 'claude-sonnet-5-5');
+      const live = new DeepSeekLlm(LIVE_DEEPSEEK_KEY!, process.env.DEEPSEEK_MODEL || 'deepseek-v4-pro');
       const liveApp = createApp({ llm: live, embedder: makeFakeEmbedder(), enqueue: vi.fn(async () => {}), rateLimit: false });
       const a = await makeUser(liveApp);
       await uploadAndIngest(a.agent, 'evil.md', EVIL);

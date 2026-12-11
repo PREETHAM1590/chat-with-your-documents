@@ -7,7 +7,7 @@ export type PromptInput = {
 };
 
 export interface LlmClient {
-  name: 'anthropic' | 'deepseek' | 'mock';
+  name: 'deepseek' | 'mock';
   stream(input: PromptInput, onToken: (t: string) => void, signal?: AbortSignal): Promise<string>;
 }
 

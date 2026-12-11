@@ -10,18 +10,44 @@ const base = {
 };
 
 describe('loadConfig', () => {
-  it("defaults llmProvider to 'mock' when ANTHROPIC_API_KEY is unset", () => {
+  it("defaults llmProvider to 'mock' when DEEPSEEK_API_KEY is unset", () => {
     expect(loadConfig({ ...base }).llmProvider).toBe('mock');
   });
 
-  it("uses 'anthropic' when key present and LLM_PROVIDER unset", () => {
-    const c = loadConfig({ ...base, ANTHROPIC_API_KEY: 'sk-test' });
-    expect(c.llmProvider).toBe('anthropic');
-    expect(c.anthropicApiKey).toBe('sk-test');
+  it("uses 'deepseek' when key present and LLM_PROVIDER unset", () => {
+    const c = loadConfig({ ...base, DEEPSEEK_API_KEY: 'sk-test' });
+    expect(c.llmProvider).toBe('deepseek');
+    expect(c.deepseekApiKey).toBe('sk-test');
+  });
+
+  it('ignores the removed ANTHROPIC_* variables', () => {
+    const c = loadConfig({ ...base, ANTHROPIC_API_KEY: 'sk-ant-old' });
+    expect(c.llmProvider).toBe('mock');
+    expect(c).not.toHaveProperty('anthropicApiKey');
+  });
+
+  it('LLM_PROVIDER=deepseek without a key names the variable, not a value', () => {
+    expect(() => loadConfig({ ...base, LLM_PROVIDER: 'deepseek' })).toThrow(/DEEPSEEK_API_KEY/);
+  });
+
+  it('rejects the removed LLM_PROVIDER=anthropic', () => {
+    expect(() => loadConfig({ ...base, LLM_PROVIDER: 'anthropic', DEEPSEEK_API_KEY: 'sk-test' })).toThrow(/LLM_PROVIDER/);
+  });
+
+  it('a bad DEEPSEEK_BASE_URL error names the variable, never the value', () => {
+    let msg = '';
+    try {
+      loadConfig({ ...base, DEEPSEEK_API_KEY: 'sk-secret', DEEPSEEK_BASE_URL: 'not a url' });
+    } catch (e) {
+      msg = String((e as Error).message);
+    }
+    expect(msg).toMatch(/DEEPSEEK_BASE_URL/);
+    expect(msg).not.toContain('not a url');
+    expect(msg).not.toContain('sk-secret');
   });
 
   it('LLM_PROVIDER=mock wins over a present key', () => {
-    const c = loadConfig({ ...base, ANTHROPIC_API_KEY: 'sk-test', LLM_PROVIDER: 'mock' });
+    const c = loadConfig({ ...base, DEEPSEEK_API_KEY: 'sk-test', LLM_PROVIDER: 'mock' });
     expect(c.llmProvider).toBe('mock');
   });
 
@@ -43,7 +69,8 @@ describe('loadConfig', () => {
     const c = loadConfig({ ...base });
     expect(c).toMatchObject({
       port: 4000,
-      anthropicModel: 'claude-sonnet-5-5',
+      deepseekModel: 'deepseek-v4-pro',
+      deepseekBaseUrl: 'https://api.deepseek.com',
       filesDir: './data/files',
       minSimilarity: 0.5,
       embeddingModel: 'Xenova/bge-small-en-v1.5',

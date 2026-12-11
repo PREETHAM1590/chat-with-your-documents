@@ -1,10 +1,10 @@
 # One command:  docker compose up --build      then open http://localhost:3000
 # Works with NO .env file (mock answer mode). Optional overrides come from a .env file next to this
-# one or from your shell, e.g.  ANTHROPIC_API_KEY=sk-ant-... docker compose up --build
+# one or from your shell, e.g.  DEEPSEEK_API_KEY=sk-... docker compose up --build
 #
 # `docker compose up -d postgres redis` still starts just the dev databases for local tests.
 
-x-api-env: &api-env
+x-common-env: &common-env
   NODE_ENV: production
   PORT: "4000"
   DATABASE_URL: postgres://rag:rag@postgres:5432/rag
@@ -13,15 +13,20 @@ x-api-env: &api-env
   # Empty/unset JWT_SECRET (or the .env.example placeholder): the entrypoint generates a random
   # secret once and keeps it in the `secrets` volume. Nothing secret lives in this repo.
   JWT_SECRET: ${JWT_SECRET:-}
-  # No key = mock mode (extractive answers, labelled "Demo mode" in the UI and logged at startup).
-  ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
-  ANTHROPIC_MODEL: ${ANTHROPIC_MODEL:-claude-sonnet-5-5}
-  LLM_PROVIDER: ${LLM_PROVIDER:-}
   MAX_UPLOAD_MB: ${MAX_UPLOAD_MB:-25}
   MIN_SIMILARITY: ${MIN_SIMILARITY:-0.5}
   WEB_ORIGIN: ${WEB_ORIGIN:-http://localhost:3000}
   # One proxy hop (the web container's /api rewrite) is trusted for X-Forwarded-For.
   TRUST_PROXY: ${TRUST_PROXY:-1}
+
+# Only the api answers questions, so only the api gets the DeepSeek settings (the worker never calls the LLM).
+x-api-env: &api-env
+  <<: *common-env
+  # No key = mock mode (extractive answers, labelled "Demo mode" in the UI and logged at startup).
+  DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
+  DEEPSEEK_MODEL: ${DEEPSEEK_MODEL:-deepseek-v4-pro}
+  DEEPSEEK_BASE_URL: ${DEEPSEEK_BASE_URL:-https://api.deepseek.com}
+  LLM_PROVIDER: ${LLM_PROVIDER:-}
 
 services:
   postgres:
@@ -77,7 +82,7 @@ services:
       context: .
       dockerfile: apps/api/Dockerfile
     command: ["node", "dist/worker.js"]
-    environment: *api-env
+    environment: *common-env
     volumes:
       - files:/data/files
       - secrets:/data/secrets

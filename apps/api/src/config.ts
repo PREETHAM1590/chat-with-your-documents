@@ -27,9 +27,10 @@ const EnvSchema = z.object({
   DATABASE_URL: z.string().min(1),
   REDIS_URL: z.string().min(1),
   JWT_SECRET: z.string().min(32),
-  ANTHROPIC_API_KEY: opt(z.string().min(1)),
-  ANTHROPIC_MODEL: z.preprocess(emptyToUndefined, z.string().default('claude-sonnet-5-5')),
-  LLM_PROVIDER: opt(z.enum(['anthropic', 'mock'])),
+  DEEPSEEK_API_KEY: opt(z.string().min(1)),
+  DEEPSEEK_MODEL: z.preprocess(emptyToUndefined, z.string().default('deepseek-v4-pro')),
+  DEEPSEEK_BASE_URL: z.preprocess(emptyToUndefined, z.url().default('https://api.deepseek.com')),
+  LLM_PROVIDER: opt(z.enum(['deepseek', 'mock'])),
   MAX_UPLOAD_MB: z.preprocess(emptyToUndefined, z.coerce.number().positive().default(25)),
   FILES_DIR: z.preprocess(emptyToUndefined, z.string().default('./data/files')),
   MIN_SIMILARITY: z.preprocess(emptyToUndefined, z.coerce.number().min(0).max(1).default(0.5)),
@@ -48,9 +49,10 @@ export interface Config {
   databaseUrl: string;
   redisUrl: string;
   jwtSecret: string;
-  anthropicApiKey?: string;
-  anthropicModel: string;
-  llmProvider: 'anthropic' | 'mock';
+  deepseekApiKey?: string;
+  deepseekModel: string;
+  deepseekBaseUrl: string;
+  llmProvider: 'deepseek' | 'mock';
   maxUploadBytes: number;
   filesDir: string;
   minSimilarity: number;
@@ -68,9 +70,9 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     throw new Error(`Invalid environment configuration. Check: ${names.join(', ')}`);
   }
   const e = parsed.data;
-  const llmProvider = e.LLM_PROVIDER ?? (e.ANTHROPIC_API_KEY ? 'anthropic' : 'mock');
-  if (llmProvider === 'anthropic' && !e.ANTHROPIC_API_KEY) {
-    throw new Error('Invalid environment configuration. Check: ANTHROPIC_API_KEY (required when LLM_PROVIDER=anthropic)');
+  const llmProvider = e.LLM_PROVIDER ?? (e.DEEPSEEK_API_KEY ? 'deepseek' : 'mock');
+  if (llmProvider === 'deepseek' && !e.DEEPSEEK_API_KEY) {
+    throw new Error('Invalid environment configuration. Check: DEEPSEEK_API_KEY (required when LLM_PROVIDER=deepseek)');
   }
   return {
     nodeEnv: e.NODE_ENV,
@@ -78,8 +80,9 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     databaseUrl: e.DATABASE_URL,
     redisUrl: e.REDIS_URL,
     jwtSecret: e.JWT_SECRET,
-    anthropicApiKey: e.ANTHROPIC_API_KEY,
-    anthropicModel: e.ANTHROPIC_MODEL,
+    deepseekApiKey: e.DEEPSEEK_API_KEY,
+    deepseekModel: e.DEEPSEEK_MODEL,
+    deepseekBaseUrl: e.DEEPSEEK_BASE_URL,
     llmProvider,
     maxUploadBytes: Math.round(e.MAX_UPLOAD_MB * 1024 * 1024),
     filesDir: e.FILES_DIR,

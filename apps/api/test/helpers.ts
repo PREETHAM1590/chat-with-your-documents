@@ -12,9 +12,9 @@ process.env.DATABASE_URL = `postgres://rag:rag@localhost:5432/${TEST_DB}`;
 process.env.REDIS_URL = 'redis://localhost:6379/1';
 process.env.JWT_SECRET ??= 'test-secret-test-secret-test-secret-123456';
 process.env.LLM_PROVIDER = 'mock';
-/** The real key from the caller's environment (if any), kept only for the opt-in live Anthropic test. */
-export const LIVE_ANTHROPIC_KEY: string | undefined = process.env.ANTHROPIC_API_KEY || undefined;
-process.env.ANTHROPIC_API_KEY = '';
+/** The real key from the caller's environment (if any), kept only for the opt-in live DeepSeek test. */
+export const LIVE_DEEPSEEK_KEY: string | undefined = process.env.DEEPSEEK_API_KEY || undefined;
+process.env.DEEPSEEK_API_KEY = '';
 process.env.FILES_DIR = mkdtempSync(join(tmpdir(), 'rag-files-'));
 
 /** Creates rag_test if missing, then runs migrations against it. */

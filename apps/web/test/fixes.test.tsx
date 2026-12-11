@@ -149,7 +149,7 @@ describe('destructive confirmations', () => {
 });
 
 describe('AppShell session check', () => {
-  const meta = { 'GET /api/meta': () => json({ llmProvider: 'anthropic' }) };
+  const meta = { 'GET /api/meta': () => json({ llmProvider: 'deepseek' }) };
   it('redirects to /login only on 401', async () => {
     stubFetch({ ...meta, 'GET /api/auth/me': () => apiError(401, 'UNAUTHENTICATED', 'Authentication required') });
     render(<AppShell>child</AppShell>);
