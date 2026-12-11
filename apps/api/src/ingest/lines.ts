@@ -183,7 +183,7 @@ function findGutter(lines: Line[], regionLo: number, regionHi: number): { from: 
   for (const c of lines.flatMap((l) => l.cells)) {
     for (let x = Math.max(lo, Math.floor(c.x)); x < Math.min(hi, Math.ceil(c.x + c.width)); x++) cover[x - lo]! += 1;
   }
-  const allowed = Math.max(1, Math.floor(lines.length * 0.1));
+  const allowed = Math.max(2, Math.floor(lines.length * 0.1));
   // Candidate gutters are runs of >= 10pt with at most `allowed` crossings.
   // Within each, use only the least-covered core, so a line that just reaches
   // into the gutter's edge stays in its column instead of becoming "spanning".

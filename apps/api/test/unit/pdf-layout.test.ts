@@ -29,6 +29,19 @@ describe('multi-column prose', () => {
     expect(order).toEqual(expected);
   });
 
+  it('still finds the gutter when both a centred title and a centred page footer cross it (short two-column page)', () => {
+    const items: PdfTextItem[] = [item('Facilities Newsletter title', 200, 60, 20), item('Northstar Facilities - Page 1 of 2', 240, 700, 8)];
+    const left = ['Office move. The team will move on 14', 'October to the new building at 12', 'Harbour Street. Boxes arrive on 7', 'October, labelled with your name and', 'the number of your new floor, 3 or 4.'];
+    const right = ['Cafeteria. Open from 8:00 to 15:30 on', 'weekdays, with hot lunch served from', '11:30 to 13:30. Coffee and snacks are', 'available until it closes. Parking has', '120 spaces, allocated by lottery in 2026.'];
+    for (let r = 0; r < 5; r++) {
+      items.push(item(left[r]!, 72, 100 + r * 12), item(right[r]!, 318, 100 + r * 12));
+    }
+    const blocks = parse(items);
+    expect(tables(blocks)).toHaveLength(0);
+    const t = text(blocks);
+    expect(t.indexOf('Boxes arrive')).toBeLessThan(t.indexOf('Cafeteria.'));
+  });
+
   it('rejects a "table" whose cells read like prose even when no gutter is found', () => {
     const prose = ['the river rose slowly over the', 'banks while the village slept on', 'and nobody noticed the water until'];
     const lines: Line[] = [0, 1, 2, 3].map((r) => ({
