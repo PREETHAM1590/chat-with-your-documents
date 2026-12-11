@@ -1,3 +1,28 @@
+# One command:  docker compose up --build      then open http://localhost:3000
+# Works with NO .env file (mock answer mode). Optional overrides come from a .env file next to this
+# one or from your shell, e.g.  ANTHROPIC_API_KEY=sk-ant-... docker compose up --build
+#
+# `docker compose up -d postgres redis` still starts just the dev databases for local tests.
+
+x-api-env: &api-env
+  NODE_ENV: production
+  PORT: "4000"
+  DATABASE_URL: postgres://rag:rag@postgres:5432/rag
+  REDIS_URL: redis://redis:6379
+  FILES_DIR: /data/files
+  # Empty/unset JWT_SECRET (or the .env.example placeholder): the entrypoint generates a random
+  # secret once and keeps it in the `secrets` volume. Nothing secret lives in this repo.
+  JWT_SECRET: ${JWT_SECRET:-}
+  # No key = mock mode (extractive answers, labelled "Demo mode" in the UI and logged at startup).
+  ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+  ANTHROPIC_MODEL: ${ANTHROPIC_MODEL:-claude-sonnet-5-5}
+  LLM_PROVIDER: ${LLM_PROVIDER:-}
+  MAX_UPLOAD_MB: ${MAX_UPLOAD_MB:-25}
+  MIN_SIMILARITY: ${MIN_SIMILARITY:-0.5}
+  WEB_ORIGIN: ${WEB_ORIGIN:-http://localhost:3000}
+  # One proxy hop (the web container's /api rewrite) is trusted for X-Forwarded-For.
+  TRUST_PROXY: ${TRUST_PROXY:-1}
+
 services:
   postgres:
     image: pgvector/pgvector:pg16
@@ -25,5 +50,66 @@ services:
       timeout: 5s
       retries: 10
 
+  api:
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+    environment: *api-env
+    volumes:
+      - files:/data/files
+      - secrets:/data/secrets
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4000/api/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 10s
+    restart: unless-stopped
+
+  # Same image as the api; parses, chunks and embeds uploads. No memory limit (the embedding model needs headroom).
+  worker:
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+    command: ["node", "dist/worker.js"]
+    environment: *api-env
+    volumes:
+      - files:/data/files
+      - secrets:/data/secrets
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+
+  web:
+    build:
+      context: .
+      dockerfile: apps/web/Dockerfile
+      args:
+        API_URL: http://api:4000
+    ports:
+      - "3000:3000"
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 5s
+    restart: unless-stopped
+
 volumes:
   pgdata:
+  files:
+  secrets:
