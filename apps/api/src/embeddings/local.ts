@@ -1,11 +1,8 @@
 import type { Embedder } from './index';
 import { BATCH_SIZE, QUERY_PREFIX } from './index';
 import { config } from '../config';
-
-type Extractor = (
-  texts: string[],
-  opts: { pooling: 'cls'; normalize: boolean },
-) => Promise<{ tolist(): number[][] }>;
+import { loadExtractor as load } from './model';
+import type { Extractor } from './model';
 
 let extractor: Promise<Extractor> | undefined;
 
@@ -14,10 +11,7 @@ let extractor: Promise<Extractor> | undefined;
  * first calls share one load; a failed load is forgotten so the next call can retry.
  */
 function loadExtractor(): Promise<Extractor> {
-  extractor ??= (async () => {
-    const { pipeline } = await import('@huggingface/transformers');
-    return (await pipeline('feature-extraction', config.embeddingModel, { dtype: 'q8' })) as unknown as Extractor;
-  })().catch((err: unknown) => {
+  extractor ??= load(config.embeddingModel).catch((err: unknown) => {
     extractor = undefined;
     throw err;
   });
