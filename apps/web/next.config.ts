@@ -11,6 +11,7 @@ const config: NextConfig = {
   // The API streams chat answers as SSE; response compression would buffer the stream.
   compress: false,
   poweredByHeader: false,
+  transpilePackages: ['@rag/shared'],
   experimental: {
     // Idle timeout for the proxied API socket (SSE sends a heartbeat every 15 s).
     proxyTimeout: 300_000,
