@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { readFileSync } from 'node:fs';
+import { readFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { setupTestDb, resetDb, makeUser, uploadAndIngest, uploadOnly } from '../helpers';
 import { makeFakeEmbedder } from '../fakeEmbedder';
@@ -155,6 +155,18 @@ describe('ingestVersion', () => {
     const v = await version(versionId);
     expect(v.status).not.toBe('failed');
     expect(v.error).toBeNull();
+  });
+
+
+  it('stored file missing (ENOENT) -> skipped (no retry storm), version marked failed', async () => {
+    const { agent } = await makeUser(app);
+    const { versionId } = await uploadOnly(agent, 'a.txt', 'some words here');
+    const [row] = await query<{ storage_path: string }>('SELECT storage_path FROM document_versions WHERE id = $1', [versionId]);
+    rmSync(path.join(process.env.FILES_DIR!, row!.storage_path));
+    expect(await ingestVersion(versionId, { embedder: makeFakeEmbedder() })).toBe('skipped');
+    const v = await version(versionId);
+    expect(v.status).toBe('failed');
+    expect(v.error).not.toMatch(/ENOENT|\//);
   });
 
   it('skips a version that no longer exists', async () => {

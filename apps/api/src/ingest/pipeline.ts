@@ -88,7 +88,19 @@ export async function ingestVersion(versionId: string, deps: IngestDeps = {}): P
   const embedder = deps.embedder ?? (await import('../embeddings/local')).getLocalEmbedder();
 
   try {
-    const parsed = await parse(v.mime, await readStoredFile(v.storage_path));
+    let bytes: Buffer;
+    try {
+      bytes = await readStoredFile(v.storage_path);
+    } catch (err) {
+      // The file is gone (deleted, or lost volume): retrying can never succeed, so do not let BullMQ retry.
+      if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') {
+        logger.warn({ versionId }, 'stored file missing; skipping ingest');
+        await failVersion(v.user_id, v.id, PROCESSING_FAILED_MESSAGE);
+        return 'skipped';
+      }
+      throw err;
+    }
+    const parsed = await parse(v.mime, bytes);
     if (parsed.pageCount && parsed.emptyPages > parsed.pageCount / 2) throw new IngestError(SCANNED_PDF_MESSAGE);
     await query(
       "UPDATE document_versions SET page_count = $3, progress = 10 WHERE user_id = $1 AND id = $2 AND status = 'processing'",

@@ -9,7 +9,7 @@ import { AppError, notFound } from '../lib/errors';
 import { nameKey, sanitizeDisplayName } from '../lib/sanitize';
 import { requireAuth } from '../auth/middleware';
 import { detectFileType, MIME } from './validate';
-import { readFileStream, removeFiles, saveFile } from './storage';
+import { readFileStream, removeFiles, removeUserDir, saveFile } from './storage';
 import { DeleteAllSchema } from '@rag/shared';
 import { parseBody } from '../lib/validate';
 import { purgeAfterDelete } from './purge';
@@ -60,6 +60,11 @@ export function documentsRouter(deps: { enqueue: (versionId: string) => Promise<
       );
     } catch (err) {
       await removeFiles([storagePath]);
+      // The account was deleted between the auth check and the insert (FK violation on user_id).
+      if ((err as { code?: string })?.code === '23503') {
+        await removeUserDir(userId).catch(() => {});
+        throw new AppError(401, 'UNAUTHENTICATED', 'Authentication required');
+      }
       throw err;
     }
     if (result.unchanged) {
