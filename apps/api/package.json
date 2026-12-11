@@ -10,6 +10,8 @@
     "lint": "tsc --noEmit -p .",
     "test": "vitest run",
     "fixtures": "tsx scripts/make-fixtures.ts",
+    "eval": "tsx eval/run.ts",
+    "eval:corpus": "tsx eval/make-corpus.ts",
     "bundle": "node scripts/bundle.mjs"
   },
   "dependencies": {
