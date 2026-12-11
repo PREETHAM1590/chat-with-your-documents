@@ -257,6 +257,46 @@ describe('POST /api/chat', () => {
   });
 });
 
+describe('a document changes while an answer is being produced', () => {
+  const Q = { question: 'What is the Falcon X200 warranty period?' };
+
+  it('chunks removed mid-answer (new version activated): the answer is still stored, citation chunk_id becomes null', async () => {
+    const u = await makeUser(app);
+    await uploadAndIngest(u.agent, 'warranty.txt', WARRANTY);
+    llmImpl = async (i, t, s) => {
+      const raw = await mock.stream(i, t, s);
+      await query('DELETE FROM chunks');
+      return raw;
+    };
+    const es = events((await ask(u.agent, Q)).text);
+    expect(of(es, 'error')).toHaveLength(0);
+    expect(es.at(-1)).toEqual({ type: 'done', refused: false });
+    expect(of(es, 'citations')[0]!.citations).toHaveLength(1);
+    const rows = await query<{ chunk_id: string | null; snippet: string }>('SELECT chunk_id, snippet FROM citations');
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.chunk_id).toBeNull();
+    expect(WARRANTY).toContain(rows[0]!.snippet);
+  });
+
+  it('document deleted mid-answer: the dead citation is dropped and the answer is stored as a refusal', async () => {
+    const u = await makeUser(app);
+    await uploadAndIngest(u.agent, 'warranty.txt', WARRANTY);
+    llmImpl = async (i, t, s) => {
+      const raw = await mock.stream(i, t, s);
+      await query('DELETE FROM documents');
+      return raw;
+    };
+    const es = events((await ask(u.agent, Q)).text);
+    expect(of(es, 'error')).toHaveLength(0);
+    expect(of(es, 'replace')).toEqual([{ type: 'replace', text: REFUSAL_TEXT }]);
+    expect(of(es, 'citations')).toHaveLength(0);
+    expect(es.at(-1)).toEqual({ type: 'done', refused: true });
+    const [row] = await query<{ refused: boolean; content: string }>("SELECT refused, content FROM messages WHERE role = 'assistant'");
+    expect(row).toEqual({ refused: true, content: REFUSAL_TEXT });
+    expect(await query('SELECT 1 FROM citations')).toHaveLength(0);
+  });
+});
+
 describe('conversations', () => {
   it('delete removes the conversation, its messages and citations', async () => {
     const u = await makeUser(app);

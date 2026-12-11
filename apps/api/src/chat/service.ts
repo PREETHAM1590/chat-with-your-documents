@@ -85,14 +85,17 @@ export async function answerQuestion(
   if (deps.signal?.aborted) return;
 
   const extracted = extractCitations(raw, results);
-  await saveAssistantMessage(userId, {
+  const stored = await saveAssistantMessage(userId, {
     id: messageId,
     conversationId,
     content: extracted.answer,
     refused: extracted.refused,
     citations: extracted.citations.map((c) => ({ ...c, chunkId: results[c.marker - 1]!.chunkId })),
   });
-  if (extracted.answer !== raw) emit({ type: 'replace', text: extracted.answer });
-  if (extracted.citations.length > 0) emit({ type: 'citations', citations: extracted.citations });
-  emit({ type: 'done', refused: extracted.refused });
+  // Stored text can differ from the streamed raw text: validation, or a document deleted mid-answer.
+  if (stored.content !== raw) emit({ type: 'replace', text: stored.content });
+  if (stored.citations.length > 0) {
+    emit({ type: 'citations', citations: extracted.citations.filter((c) => stored.citations.some((k) => k.marker === c.marker)) });
+  }
+  emit({ type: 'done', refused: stored.refused });
 }

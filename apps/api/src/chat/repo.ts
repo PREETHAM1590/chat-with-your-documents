@@ -1,4 +1,5 @@
 import type { CitationDTO, ConversationDTO, MessageDTO } from '@rag/shared';
+import { REFUSAL_TEXT } from '@rag/shared';
 import { query, withTx } from '../db/pool';
 
 type ConvRow = { id: string; title: string; created_at: Date };
@@ -77,23 +78,42 @@ export async function recentHistory(
 
 export type NewCitation = CitationDTO & { chunkId: string };
 
-/** Stores the assistant message and its citations atomically. */
+/**
+ * Stores the assistant message and its citations atomically. A document can change while the model is
+ * answering: activation of a newer version deletes the old chunks (the citation keeps its text with a null
+ * `chunk_id`), and a delete removes the document itself (that citation is dropped). If every citation was
+ * dropped, the answer is stored as the refusal. Returns what was actually stored.
+ */
 export async function saveAssistantMessage(
   userId: string,
   m: { id: string; conversationId: string; content: string; refused: boolean; citations: NewCitation[] },
-): Promise<void> {
-  await withTx(async (c) => {
+): Promise<{ content: string; refused: boolean; citations: NewCitation[] }> {
+  return withTx(async (c) => {
+    const kept: NewCitation[] = [];
+    for (const k of m.citations) {
+      // Lock the version so a concurrent delete waits until this transaction ends.
+      const alive = await c.query(
+        `SELECT 1 FROM document_versions v JOIN documents d ON d.id = v.document_id AND d.user_id = $1
+         WHERE v.id = $3 AND v.document_id = $2 AND v.user_id = $1 FOR KEY SHARE OF v, d`,
+        [userId, k.documentId, k.versionId],
+      );
+      if (alive.rowCount) kept.push(k);
+    }
+    const dropped = m.citations.length > 0 && kept.length === 0;
+    const content = dropped ? REFUSAL_TEXT : m.content;
+    const refused = dropped ? true : m.refused;
     await c.query(
       `INSERT INTO messages (id, conversation_id, user_id, role, content, refused) VALUES ($1, $3, $2, 'assistant', $4, $5)`,
-      [m.id, userId, m.conversationId, m.content, m.refused],
+      [m.id, userId, m.conversationId, content, refused],
     );
-    for (const k of m.citations) {
+    for (const k of kept) {
       await c.query(
         `INSERT INTO citations (message_id, user_id, document_id, version_id, chunk_id, marker, version_number, document_name, page, snippet)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+         VALUES ($1, $2, $3, $4, (SELECT id FROM chunks WHERE id = $5 AND user_id = $2), $6, $7, $8, $9, $10)`,
         [m.id, userId, k.documentId, k.versionId, k.chunkId, k.marker, k.version, k.documentName, k.page, k.snippet],
       );
     }
+    return { content, refused, citations: kept };
   });
 }
 
