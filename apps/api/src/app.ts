@@ -9,6 +9,8 @@ import { errorHandler } from './lib/errors';
 import { makeLimiter } from './lib/rateLimit';
 import { authRouter } from './auth/routes';
 import { documentsRouter } from './documents/routes';
+import { accountRouter } from './account/routes';
+import { removeIngestJobs } from './queue/queue';
 import { chatRouter } from './chat/routes';
 import type { LlmClient } from './answer/llm';
 import type { Embedder } from './embeddings/index';
@@ -17,6 +19,8 @@ export type AppDeps = {
   llm: LlmClient;
   embedder: Embedder;
   enqueue: (versionId: string) => Promise<void>;
+  /** Drops queued ingest jobs of deleted versions (default: the BullMQ queue). */
+  dequeue?: (versionIds: string[]) => Promise<void>;
   /** Set false (only honoured when NODE_ENV=test) to skip rate limiting. */
   rateLimit?: boolean;
   /** Test hook: SSE heartbeat interval (default 15 s). */
@@ -45,7 +49,9 @@ export function createApp(deps: AppDeps): Express {
   const uploadLimiter = limitsOn
     ? makeLimiter({ name: 'upload', windowMs: 3_600_000, limit: 20, keyFn: (req) => req.userId ?? 'anon' })
     : undefined;
-  app.use('/api/documents', documentsRouter({ enqueue: deps.enqueue, uploadLimiter }));
+  const dequeue = deps.dequeue ?? removeIngestJobs;
+  app.use('/api/documents', documentsRouter({ enqueue: deps.enqueue, dequeue, uploadLimiter }));
+  app.use('/api/account', accountRouter({ dequeue }));
 
   const chatLimiter = limitsOn
     ? makeLimiter({ name: 'chat', windowMs: 60_000, limit: 30, keyFn: (req) => req.userId ?? 'anon' })

@@ -10,11 +10,15 @@ import { nameKey, sanitizeDisplayName } from '../lib/sanitize';
 import { requireAuth } from '../auth/middleware';
 import { detectFileType, MIME } from './validate';
 import { readFileStream, removeFiles, saveFile } from './storage';
-import { createUpload, getCurrentFile, getDocument, listDocuments, markVersionFailed } from './repo';
+import { DeleteAllSchema } from '@rag/shared';
+import { parseBody } from '../lib/validate';
+import { purgeAfterDelete } from './purge';
+import type { Dequeue } from './purge';
+import { createUpload, deleteAllDocuments, deleteDocument, getCurrentFile, getDocument, listDocuments, markVersionFailed } from './repo';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-export function documentsRouter(deps: { enqueue: (versionId: string) => Promise<void>; uploadLimiter?: RequestHandler }): Router {
+export function documentsRouter(deps: { enqueue: (versionId: string) => Promise<void>; dequeue: Dequeue; uploadLimiter?: RequestHandler }): Router {
   const r = Router();
   const upload = multer({
     storage: multer.memoryStorage(),
@@ -85,6 +89,22 @@ export function documentsRouter(deps: { enqueue: (versionId: string) => Promise<
     const document = UUID.test(id) ? await getDocument(req.userId!, id) : null;
     if (!document) throw notFound('Document');
     res.json({ document });
+  });
+
+  // Registered before the /:id routes only for readability; the paths do not overlap.
+  r.delete('/', async (req, res) => {
+    parseBody(DeleteAllSchema, req.body);
+    const removed = await deleteAllDocuments(req.userId!);
+    await purgeAfterDelete(removed, deps.dequeue);
+    res.json({ deleted: removed.deleted });
+  });
+
+  r.delete('/:id', async (req, res) => {
+    const id = String(req.params.id);
+    const removed = UUID.test(id) ? await deleteDocument(req.userId!, id) : null;
+    if (!removed) throw notFound('Document');
+    await purgeAfterDelete(removed, deps.dequeue);
+    res.status(204).end();
   });
 
   r.get('/:id/file', async (req, res, next) => {

@@ -1,6 +1,7 @@
 import type { DocumentDTO, VersionDTO, VersionStatus } from '@rag/shared';
 import { query, withTx } from '../db/pool';
 import { notFound } from '../lib/errors';
+import type { PoolClient } from 'pg';
 
 type VersionRow = {
   id: string;
@@ -148,4 +149,87 @@ export async function markVersionFailed(userId: string, versionId: string, error
     versionId,
     error,
   ]);
+}
+
+export type Removed = { versionIds: string[]; paths: string[] };
+
+/**
+ * Assistant messages that cite any of the user's documents `documentIds` (null = all of them)
+ * become tombstones: their text may quote the deleted file, so content is emptied and ALL their
+ * citations (to any document) are removed. The user's own questions stay.
+ */
+async function tombstoneCitingAnswers(c: PoolClient, userId: string, documentIds: string[] | null): Promise<void> {
+  const cited = await c.query<{ message_id: string }>(
+    `SELECT DISTINCT message_id FROM citations WHERE user_id = $1 AND ($2::uuid[] IS NULL OR document_id = ANY($2::uuid[]))`,
+    [userId, documentIds],
+  );
+  const ids = cited.rows.map((r) => r.message_id);
+  if (ids.length === 0) return;
+  await c.query(
+    "UPDATE messages SET content = '', removed_reason = 'source_deleted' WHERE user_id = $1 AND id = ANY($2::uuid[])",
+    [userId, ids],
+  );
+  await c.query('DELETE FROM citations WHERE user_id = $1 AND message_id = ANY($2::uuid[])', [userId, ids]);
+}
+
+/**
+ * Locks the documents (FOR UPDATE, so an in-flight activation either finished before us or sees the
+ * document gone), tombstones citing answers, then deletes chunks, versions and documents.
+ * Returns what must be cleaned up after commit, and the number of documents deleted.
+ */
+async function removeDocuments(
+  c: PoolClient,
+  userId: string,
+  documentId: string | null,
+): Promise<{ removed: Removed; deleted: number }> {
+  const docs = await c.query<{ id: string }>(
+    'SELECT id FROM documents WHERE user_id = $1 AND ($2::uuid IS NULL OR id = $2) ORDER BY id FOR UPDATE',
+    [userId, documentId],
+  );
+  const ids = docs.rows.map((d) => d.id);
+  if (ids.length === 0) return { removed: { versionIds: [], paths: [] }, deleted: 0 };
+  const versions = await c.query<{ id: string; storage_path: string }>(
+    'SELECT id, storage_path FROM document_versions WHERE user_id = $1 AND document_id = ANY($2::uuid[])',
+    [userId, ids],
+  );
+  await tombstoneCitingAnswers(c, userId, ids);
+  await c.query('DELETE FROM chunks WHERE user_id = $1 AND document_id = ANY($2::uuid[])', [userId, ids]);
+  await c.query('UPDATE documents SET current_version_id = NULL WHERE user_id = $1 AND id = ANY($2::uuid[])', [userId, ids]);
+  await c.query('DELETE FROM document_versions WHERE user_id = $1 AND document_id = ANY($2::uuid[])', [userId, ids]);
+  await c.query('DELETE FROM documents WHERE user_id = $1 AND id = ANY($2::uuid[])', [userId, ids]);
+  return {
+    removed: { versionIds: versions.rows.map((v) => v.id), paths: versions.rows.map((v) => v.storage_path) },
+    deleted: ids.length,
+  };
+}
+
+/** Hard-deletes one document (null if it is not the user's). Caller removes `paths` and queued jobs after commit. */
+export async function deleteDocument(userId: string, documentId: string): Promise<Removed | null> {
+  const r = await withTx((c) => removeDocuments(c, userId, documentId));
+  return r.deleted === 0 ? null : r.removed;
+}
+
+/** Hard-deletes all of the user's documents. */
+export async function deleteAllDocuments(userId: string): Promise<Removed & { deleted: number }> {
+  const r = await withTx((c) => removeDocuments(c, userId, null));
+  return { ...r.removed, deleted: r.deleted };
+}
+
+/**
+ * Deletes the user; documents, versions, chunks, conversations, messages and citations go with it
+ * (ON DELETE CASCADE). The user row is locked first, the same order the worker's activation uses
+ * (user, then document), so the two cannot deadlock and an activation either commits before us or
+ * finds the user gone. Returns null if there is no such user.
+ */
+export async function deleteAccount(userId: string): Promise<Removed | null> {
+  return withTx(async (c) => {
+    const u = await c.query('SELECT 1 FROM users WHERE id = $1 FOR UPDATE', [userId]);
+    if (u.rowCount === 0) return null;
+    const versions = await c.query<{ id: string; storage_path: string }>(
+      'SELECT id, storage_path FROM document_versions WHERE user_id = $1',
+      [userId],
+    );
+    await c.query('DELETE FROM users WHERE id = $1', [userId]);
+    return { versionIds: versions.rows.map((v) => v.id), paths: versions.rows.map((v) => v.storage_path) };
+  });
 }

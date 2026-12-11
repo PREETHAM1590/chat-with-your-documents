@@ -26,3 +26,8 @@ export async function readStoredFile(rel: string): Promise<Buffer> {
 export async function removeFiles(paths: string[]): Promise<void> {
   await Promise.all(paths.map((p) => rm(abs(p), { force: true })));
 }
+
+/** Removes everything stored for a user (used on account deletion, so orphans cannot linger). */
+export async function removeUserDir(userId: string): Promise<void> {
+  await rm(abs(userId), { recursive: true, force: true });
+}

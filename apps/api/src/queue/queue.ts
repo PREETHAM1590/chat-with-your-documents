@@ -27,6 +27,12 @@ export async function enqueueIngest(versionId: string): Promise<void> {
   );
 }
 
+/** Drops queued/delayed jobs for deleted versions. A job that is already running cannot be removed; the worker skips it. */
+export async function removeIngestJobs(versionIds: string[]): Promise<void> {
+  const q = ingestQueue();
+  await Promise.all(versionIds.map((id) => q.remove(id).catch(() => 0)));
+}
+
 export async function closeIngestQueue(): Promise<void> {
   await queue?.close();
   conn?.disconnect();
