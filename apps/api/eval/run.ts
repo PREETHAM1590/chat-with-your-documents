@@ -4,14 +4,14 @@
 //   npm run eval -w apps/api            (needs `docker compose up -d postgres`)
 //
 // Uses its own database `rag_eval` (dropped and recreated on every run) and writes docs/eval/REPORT.md.
-import { mkdtempSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const ADMIN_URL = 'postgres://rag:rag@localhost:5432/rag';
+const ADMIN_URL = process.env.EVAL_ADMIN_DATABASE_URL || 'postgres://rag:rag@localhost:5432/rag';
 const EVAL_DB = 'rag_eval';
 const REPORT_PATH = join(HERE, '..', '..', '..', 'docs', 'eval', 'REPORT.md');
 const ANTHROPIC_KEY = process.env.ANTHROPIC_API_KEY || undefined;
@@ -22,7 +22,8 @@ process.env.REDIS_URL = 'redis://localhost:6379/2';
 process.env.JWT_SECRET ??= 'eval-secret-eval-secret-eval-secret-123456';
 process.env.LLM_PROVIDER = 'mock';
 process.env.ANTHROPIC_API_KEY = '';
-process.env.FILES_DIR = mkdtempSync(join(tmpdir(), 'rag-eval-files-'));
+const FILES_DIR = mkdtempSync(join(tmpdir(), 'rag-eval-files-'));
+process.env.FILES_DIR = FILES_DIR;
 
 type Expect =
   | { type: 'answer'; document: string; page?: number; mustInclude: string[]; mustNotInclude?: string[] }
@@ -30,6 +31,7 @@ type Expect =
 type Question = { id: string; category: string; question: string; expect: Expect; note?: string };
 
 const QUESTIONS: Question[] = JSON.parse(readFileSync(join(HERE, 'questions.json'), 'utf8'));
+const CLASSES: Record<string, string> = JSON.parse(readFileSync(join(HERE, 'failure-classes.json'), 'utf8'));
 const DIAGNOSES: Record<string, string> = JSON.parse(readFileSync(join(HERE, 'diagnoses.json'), 'utf8'));
 
 // Upload order matters: v1 first, then v2 under the same display name (becomes version 2).
@@ -74,6 +76,7 @@ type Row = {
   e2e: { answered: boolean; text: string; citations: import('@rag/shared').CitationDTO[] }; // via answerQuestion
   answerCorrect: boolean | null;
   citationCorrect: boolean | null;
+  citationSupports: boolean | null; // cited chunk contains >= 1 mustInclude fragment
   versionLeak: boolean | null;
 };
 
@@ -174,6 +177,7 @@ async function main(): Promise<void> {
 
     let answerCorrect: boolean | null = null;
     let citationCorrect: boolean | null = null;
+    let citationSupports: boolean | null = null;
     let versionLeak: boolean | null = null;
     if (exp.type === 'answer') {
       answerCorrect = answered && exp.mustInclude.every((s) => lc(text).includes(lc(s))) && !(exp.mustNotInclude ?? []).some((s) => lc(text).includes(lc(s)));
@@ -185,12 +189,19 @@ async function main(): Promise<void> {
             (exp.page === undefined || c.page === exp.page) &&
             isVerbatim(c.snippet, results[c.marker - 1]?.content ?? ''),
         );
+      citationSupports =
+        answered &&
+        citations.some(
+          (c) =>
+            c.documentName === exp.document &&
+            exp.mustInclude.some((m) => lc(results[c.marker - 1]?.content ?? '').includes(lc(m))),
+        );
       if (exp.document === 'leave-policy.md') {
         versionLeak =
           (exp.mustNotInclude ?? []).some((s) => lc(text).includes(lc(s))) || citations.some((c) => c.version !== 2) || results.some((r) => r.documentName === 'leave-policy.md' && r.version !== 2);
       }
     }
-    rows.push({ q, results, best, bestExpectedDoc, retrievalHit, rank, gatePath, mockAnswers, mockContentOk, e2e: { answered, text, citations }, answerCorrect, citationCorrect, versionLeak });
+    rows.push({ q, results, best, bestExpectedDoc, retrievalHit, rank, gatePath, mockAnswers, mockContentOk, e2e: { answered, text, citations }, answerCorrect, citationCorrect, citationSupports, versionLeak });
     console.log(`  ${q.id.padEnd(3)} best=${best.toFixed(3)} gate=${gatePath.padEnd(10)} answered=${answered}  ${q.question}`);
   }
 
@@ -210,6 +221,10 @@ async function main(): Promise<void> {
     retrieval: count(answerable, (r) => r.retrievalHit),
     answerCorrect: count(answerable, (r) => r.answerCorrect),
     citationCorrect: count(answerable, (r) => r.citationCorrect),
+    citationSupports: count(answerable, (r) => r.citationSupports),
+    missPipeline: answerable.filter((r) => !r.answerCorrect && CLASSES[r.q.id] === 'pipeline').length,
+    missMock: answerable.filter((r) => !r.answerCorrect && CLASSES[r.q.id] === 'mock').length,
+    missOther: answerable.filter((r) => !r.answerCorrect && !CLASSES[r.q.id]).length,
     falseRefusals: answerable.filter((r) => !r.e2e.answered).length,
     wrongAnswers: answerable.filter((r) => r.e2e.answered && !r.answerCorrect).length,
     refusedOk: mustRefuse.filter((r) => !r.e2e.answered).length,
@@ -276,7 +291,6 @@ async function main(): Promise<void> {
   writeFileSync(REPORT_PATH, report);
   console.log(`\neval: wrote ${REPORT_PATH}`);
   console.log(JSON.stringify(agg));
-  await pool.end();
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -291,12 +305,13 @@ function buildReport(x: {
   const out: string[] = [];
   const today = new Date().toISOString().slice(0, 10);
   out.push('# Evaluation report', '');
-  out.push(`Generated by \`npm run eval -w apps/api\` on ${today}. Every number below comes from that run; nothing is hand-edited except the diagnosis lines (from \`apps/api/eval/diagnoses.json\`).`, '');
+  out.push(`Generated by \`npm run eval -w apps/api\` on ${today}. Every number below comes from that run; nothing is hand-edited except the diagnosis lines (\`diagnoses.json\`), the failure classes (\`failure-classes.json\`) and the Findings section (\`findings.md\`). Those three are hand-written and may drift if the eval is re-run on changed code.`, '');
   out.push('## Setup', '');
   out.push(
     `- Real pipeline: pdfjs/markdown/text parsers, the production chunker, the local \`Xenova/bge-small-en-v1.5\` embedder (CLS pooling, normalized, query prefix), Postgres 16 + pgvector (vector top 30 + FTS top 30, RRF k=60, top 8), the shipped gate, \`answerQuestion\` and citation validation.`,
     `- Answerer: **mock** (extractive, no model call). Claude mode: ${x.claudeSection.split('\n')[0]}`,
     `- Corpus: ${x.chunkSummary.size} documents (one user, database \`rag_eval\`, recreated per run). Questions: ${rows.length} (${x.answerable.length} answerable, ${x.unans.length} unanswerable-but-related, ${x.off.length} off-topic).`,
+    `- Metric definitions. **Answer accuracy**: the answer is not a refusal, contains every \`mustInclude\` fragment and none of \`mustNotInclude\`. **Citation well-formed**: a citation names the expected document (and page when given) and its snippet is verbatim text of the cited chunk (each snippet line occurs in it). **Citation supports answer** (stricter): a citation names the expected document and the cited chunk text contains at least one \`mustInclude\` fragment.`,
     `- Threshold used for the end-to-end run: \`MIN_SIMILARITY=${threshold}\`.`, '',
   );
   out.push('| Document | Chunks | Table chunks | Versions in index |', '|---|---|---|---|');
@@ -306,7 +321,12 @@ function buildReport(x: {
   out.push('| Metric | Result |', '|---|---|');
   out.push(`| Retrieval hit (expected document and page in the top 8) | ${pct(agg.retrieval!, x.answerable.length)} |`);
   out.push(`| Answer accuracy on answerable (answered, all expected fragments, none of the forbidden ones) | ${pct(agg.answerCorrect!, x.answerable.length)} |`);
-  out.push(`| Citation correct on answerable (right document and page, snippet verbatim from the retrieved chunk) | ${pct(agg.citationCorrect!, x.answerable.length)} |`);
+  out.push(`| Citation well-formed (right doc/page, verbatim snippet) | ${pct(agg.citationCorrect!, x.answerable.length)} |`);
+  out.push(`| Citation supports answer (cited chunk contains an expected fragment) | ${pct(agg.citationSupports!, x.answerable.length)} |`);
+  const ids = (c: string) => rows.filter((r) => r.q.expect.type === 'answer' && !r.answerCorrect && CLASSES[r.q.id] === c).map((r) => r.q.id).join(', ') || '-';
+  out.push(`| Answer misses from pipeline losses (retrieval/structure; hand-labelled in failure-classes.json) | ${agg.missPipeline} (${ids('pipeline')}) |`);
+  out.push(`| Answer misses from mock answerer limits (right chunk retrieved, extractive mock cannot use it) | ${agg.missMock} (${ids('mock')}) |`);
+  out.push(`| Answer misses unclassified | ${agg.missOther} |`);
   out.push(`| False refusals (answerable but refused) | ${agg.falseRefusals} |`);
   out.push(`| Wrong answers (answered but missing/forbidden content) | ${agg.wrongAnswers} |`);
   out.push(`| Refusal accuracy on unanswerable + off-topic | ${pct(agg.refusedOk!, x.mustRefuse.length)} |`);
@@ -315,6 +335,7 @@ function buildReport(x: {
   out.push(`| Old-version chunks retrieved for any question | ${x.v1Retrieved} (old-version chunks in the index: ${x.v1ChunksInDb}) |`);
   const vq = rows.filter((r) => r.versionLeak !== null);
   out.push(`| Version-conflict questions that leaked the old version | ${vq.filter((r) => r.versionLeak).length}/${vq.length} |`, '');
+  out.push('What the version check covers: it looks for superseded (non-current) chunks being retrieved or cited, and for old-version figures in the answer text. After activation the index holds no v1 chunks at all (by design: activation deletes them), so this is mostly a structural guarantee, plus U3 (a v1-only question must be refused).', '');
 
   out.push('## Per-question results', '');
   out.push('| ID | Category | Question | Best sim | Top-1 doc (page) | Retrieval hit (rank) | Gate | Final | Answer ok | Citation ok |', '|---|---|---|---|---|---|---|---|---|---|');
@@ -378,7 +399,16 @@ function buildReport(x: {
   return out.join('\n');
 }
 
-main().catch((err) => {
-  console.error(err);
-  process.exit(1);
-});
+main()
+  .catch((err) => {
+    console.error(err);
+    process.exitCode = 1;
+  })
+  .finally(async () => {
+    try {
+      await (await import('../src/db/pool')).pool.end();
+    } catch {
+      /* already closed or never opened */
+    }
+    rmSync(FILES_DIR, { recursive: true, force: true });
+  });
