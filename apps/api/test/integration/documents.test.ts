@@ -220,3 +220,22 @@ describe('list / get / download / isolation', () => {
   });
 });
 
+
+describe('upload rate limit', () => {
+  it('21st upload in an hour by one user is 429 with the error shape; another user is unaffected', async () => {
+    const limited = createApp({ llm: {} as never, embedder: {} as never, enqueue, rateLimit: true });
+    await getRedis().flushdb();
+    const a = await makeUser(limited);
+    let last = await up(a.agent, 'n0.txt', 'doc 0');
+    for (let i = 1; i < 20; i++) {
+      last = await up(a.agent, `n${i}.txt`, `doc ${i}`);
+      expect(last.status).toBe(202);
+    }
+    const over = await up(a.agent, 'n20.txt', 'doc 20');
+    expect(over.status).toBe(429);
+    expect(over.body.error).toEqual({ code: expect.any(String), message: expect.any(String) });
+    const b = await makeUser(limited);
+    expect((await up(b.agent, 'b0.txt', 'other')).status).toBe(202);
+    await getRedis().flushdb();
+  });
+});
