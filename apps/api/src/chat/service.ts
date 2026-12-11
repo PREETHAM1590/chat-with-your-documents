@@ -17,6 +17,11 @@ export const TITLE_MAX = 80;
 /** A question with fewer content terms than this is treated as a follow-up and searched together with the previous one. */
 export const FOLLOW_UP_TERMS = 6;
 
+/** Words that ask for more of the previous answer ("explain that"); they say nothing about the topic. */
+const FOLLOW_UP_META_WORDS = new Set([
+  'explain', 'elaborate', 'clarify', 'detail', 'details', 'expand', 'summarize', 'summarise', 'more', 'further', 'example', 'examples',
+]);
+
 export type ChatDeps = { llm: LlmClient; embedder: Embedder; minSimilarity: number; signal?: AbortSignal };
 
 /**
@@ -58,8 +63,9 @@ export async function answerQuestion(
 
   // A short follow-up is searched together with the previous question, which could let the old topic carry
   // an unrelated new one ("and the weather?"). So the follow-up's own words must also appear in the sources.
+  const topicTerms = followUp ? ownTerms.filter((t) => !FOLLOW_UP_META_WORDS.has(t)) : [];
   const ownTermsGrounded =
-    !followUp || ownTerms.length === 0 || results.some((r) => stemOverlap(ownTerms, `${r.heading ?? ''} ${r.content}`) > 0);
+    topicTerms.length === 0 || results.some((r) => stemOverlap(topicTerms, `${r.heading ?? ''} ${r.content}`) > 0);
   if (!ownTermsGrounded || !passesGate(results, retrievalQuery, deps.minSimilarity, bestSimilarity)) {
     await saveAssistantMessage(userId, { id: messageId, conversationId, content: REFUSAL_TEXT, refused: true, citations: [] });
     emit({ type: 'token', text: REFUSAL_TEXT });

@@ -182,6 +182,23 @@ describe('POST /api/chat', () => {
     expect(streamSpy).not.toHaveBeenCalled();
   });
 
+  it('meta-word follow-ups ("explain that", "can you elaborate?") use the previous question and are answered', async () => {
+    const u = await makeUser(app);
+    await uploadAndIngest(u.agent, 'warranty.txt', WARRANTY);
+    // The extractive mock only looks at the follow-up's own words, so use a model that answers from the sources.
+    llmImpl = async (_i, onToken) => {
+      onToken('The warranty period is 24 months [S1].');
+      return 'The warranty period is 24 months [S1].';
+    };
+    for (const q of ['explain that', 'can you elaborate?']) {
+      const first = events((await ask(u.agent, { question: 'What is the Falcon X200 warranty period?' })).text);
+      const conversationId = of(first, 'meta')[0]!.conversationId;
+      const es = events((await ask(u.agent, { conversationId, question: q })).text);
+      expect(es.at(-1), q).toEqual({ type: 'done', refused: false });
+      expect(of(es, 'citations')[0]!.citations.length, q).toBeGreaterThan(0);
+    }
+  });
+
   it('sends SSE heartbeat comments while the model is slow', async () => {
     const slow = createApp({ llm, embedder: makeFakeEmbedder(), enqueue: vi.fn(async () => {}), rateLimit: false, chatHeartbeatMs: 40 });
     const u = await makeUser(slow);
