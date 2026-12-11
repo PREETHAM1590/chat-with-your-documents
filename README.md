@@ -39,7 +39,7 @@ Observed on 2026-12-11 (Node 26.3.0, Windows 11, Postgres and Redis from compose
 
 | Command | Result |
 |---|---|
-| `SKIP_MODEL_TESTS=1 npm test` | api: 27 files passed, 1 skipped (the model test file); 323 tests passed, 5 skipped (4 real-embedder tests, 1 live Claude injection test that needs a key). web: 6 files, 48 tests passed. |
+| `SKIP_MODEL_TESTS=1 npm test` | api: 27 files passed, 1 skipped (the model test file); 326 tests passed, 5 skipped (4 real-embedder tests, 1 live Claude injection test that needs a key). web: 6 files, 48 tests passed. |
 | `npm run build` | passes (Next production build, tsc for api and shared) |
 | `npm run lint` | passes |
 | `npm run eval -w apps/api` | exit 0; regenerated `docs/eval/REPORT.md` with no change from the committed version |
