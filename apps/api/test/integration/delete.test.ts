@@ -190,3 +190,143 @@ describe('DELETE /api/documents/:id', () => {
     expect(await count('SELECT count(*) n FROM documents')).toBe(0);
   });
 });
+
+describe('DELETE /api/documents (delete all)', () => {
+  it('needs the exact confirm phrase', async () => {
+    const a = await makeUser(app);
+    await uploadAndIngest(a.agent, 'warranty.txt', WARRANTY);
+    for (const body of [{}, { confirm: 'delete all' }, { confirm: 'yes' }]) {
+      const res = await a.agent.delete('/api/documents').send(body);
+      expect(res.status).toBe(400);
+      expect(res.body.error.code).toBe('VALIDATION_ERROR');
+    }
+    expect(await count('SELECT count(*) n FROM documents')).toBe(1);
+  });
+
+  it('deletes every document of the user, tombstones their answers, and leaves the other user alone', async () => {
+    const a = await makeUser(app);
+    const b = await makeUser(app);
+    const x = await uploadAndIngest(a.agent, 'warranty.txt', WARRANTY);
+    const y = await uploadAndIngest(a.agent, 'shipping.txt', SHIPPING);
+    const pending = await uploadOnly(a.agent, 'queued.txt', 'Queued document text that is still waiting.');
+    const bx = await uploadAndIngest(b.agent, 'router.txt', OTHER);
+    const qa = await ask(a.agent, 'What is the Falcon X200 warranty period?');
+    const qa2 = await ask(a.agent, 'How many business days does standard shipping to Norway take?');
+    const qb = await ask(b.agent, 'How many VPN tunnels does the Zephyr Q9 router support?');
+    const bBefore = await rowsFor(b.user.id);
+    const bAnswer = (await query<{ content: string }>('SELECT content FROM messages WHERE id = $1', [qb.messageId]))[0]!.content;
+    expect(bBefore.citations).toBeGreaterThan(0);
+    const aPaths = [...(await pathsOf(x.documentId)), ...(await pathsOf(y.documentId)), ...(await pathsOf(pending.documentId))];
+
+    const res = await a.agent.delete('/api/documents').send({ confirm: 'DELETE ALL' });
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ deleted: 3 });
+
+    expect(await rowsFor(a.user.id)).toMatchObject({ documents: 0, versions: 0, chunks: 0, citations: 0, users: 1 });
+    for (const f of aPaths) expect(existsSync(f)).toBe(false);
+    expect(filesOf(a.user.id)).toHaveLength(0);
+    expect([...dequeue.mock.calls[0]![0]].sort()).toEqual([x.versionId, y.versionId, pending.versionId].sort());
+    for (const m of [qa, qa2]) {
+      const row = (await query<{ content: string; removed_reason: string | null }>('SELECT content, removed_reason FROM messages WHERE id = $1', [m.messageId]))[0]!;
+      expect(row).toEqual({ content: '', removed_reason: 'source_deleted' });
+    }
+    const aText = (await query<{ content: string }>('SELECT content FROM messages WHERE user_id = $1', [a.user.id])).map((r) => r.content).join('\n');
+    expect(windowsIn(WARRANTY + SHIPPING, aText)).toEqual([]);
+    expect(await count("SELECT count(*) n FROM messages WHERE user_id = $1 AND role = 'user'", [a.user.id])).toBe(2);
+    expect(await a.agent.get('/api/documents').then((r) => r.body)).toEqual({ documents: [] });
+    // deleting again deletes nothing
+    expect((await a.agent.delete('/api/documents').send({ confirm: 'DELETE ALL' })).body).toEqual({ deleted: 0 });
+
+    // user B is untouched
+    expect(await rowsFor(b.user.id)).toEqual(bBefore);
+    expect((await query<{ content: string }>('SELECT content FROM messages WHERE id = $1', [qb.messageId]))[0]!.content).toBe(bAnswer);
+    expect(filesOf(b.user.id)).toHaveLength(1);
+    expect(existsSync((await pathsOf(bx.documentId))[0]!)).toBe(true);
+    const bSearch = await search(b.user.id, 'Zephyr Q9 router VPN tunnels', { embedder });
+    expect(bSearch.results.some((r) => r.documentId === bx.documentId)).toBe(true);
+  });
+});
+
+describe('DELETE /api/account', () => {
+  it('rejects a missing or mismatching email and deletes nothing', async () => {
+    const a = await makeUser(app);
+    await uploadAndIngest(a.agent, 'warranty.txt', WARRANTY);
+    for (const body of [{}, { email: 'someone@else.com' }, { email: 'not an email' }]) {
+      const res = await a.agent.delete('/api/account').send(body);
+      expect(res.status).toBe(400);
+      expect(res.body.error).toEqual({ code: expect.any(String), message: expect.any(String) });
+    }
+    expect((await rowsFor(a.user.id)).users).toBe(1);
+    expect((await rowsFor(a.user.id)).documents).toBe(1);
+    expect(filesOf(a.user.id)).toHaveLength(1);
+  });
+
+  it('removes the user, every row and file, clears the cookie, and the old session stops working', async () => {
+    const a = await makeUser(app);
+    const b = await makeUser(app);
+    const x = await uploadAndIngest(a.agent, 'warranty.txt', WARRANTY);
+    const pending = await uploadOnly(a.agent, 'queued.txt', 'Queued document text that is still waiting.');
+    await ask(a.agent, 'What is the Falcon X200 warranty period?');
+    await ask(a.agent, 'What is the Falcon X200 warranty period?');
+    const bx = await uploadAndIngest(b.agent, 'router.txt', OTHER);
+    const qb = await ask(b.agent, 'How many VPN tunnels does the Zephyr Q9 router support?');
+    const bBefore = await rowsFor(b.user.id);
+    const { default: request } = await import('supertest');
+    const login = await request(app).post('/api/auth/login').send({ email: a.email, password: a.password });
+    const oldCookie = (login.headers['set-cookie'] as unknown as string[]).map((c) => c.split(';')[0]!).join('; ');
+    expect((await request(app).get('/api/auth/me').set('Cookie', oldCookie)).status).toBe(200);
+
+    const res = await a.agent.delete('/api/account').send({ email: a.email.toUpperCase() });
+    expect(res.status).toBe(204);
+    const setCookie = (res.headers['set-cookie'] as unknown as string[]).join(';');
+    expect(setCookie).toMatch(/session=;/);
+    expect(setCookie).toMatch(/Expires=Thu, 01 Jan 1970/);
+
+    expect(await rowsFor(a.user.id)).toEqual({ documents: 0, versions: 0, chunks: 0, citations: 0, conversations: 0, messages: 0, users: 0 });
+    expect(await count('SELECT count(*) n FROM users WHERE email = $1', [a.email])).toBe(0);
+    expect(existsSync(userDir(a.user.id))).toBe(false);
+    expect([...dequeue.mock.calls[0]![0]].sort()).toEqual([x.versionId, pending.versionId].sort());
+    // the old session cookie (also the agent's own) is dead everywhere
+    for (const get of ['/api/auth/me', '/api/documents', '/api/conversations']) {
+      expect((await request(app).get(get).set('Cookie', oldCookie)).status, get).toBe(401);
+    }
+    expect((await a.agent.get('/api/auth/me')).status).toBe(401);
+    expect((await request(app).post('/api/auth/login').send({ email: a.email, password: a.password })).status).toBe(401);
+    // the email can be registered again, as a new empty user
+    const again = await makeUser(app, a.email);
+    expect(again.user.id).not.toBe(a.user.id);
+    expect((await again.agent.get('/api/documents')).body).toEqual({ documents: [] });
+
+    // B untouched
+    expect(await rowsFor(b.user.id)).toEqual(bBefore);
+    expect(filesOf(b.user.id)).toHaveLength(1);
+    expect(existsSync((await pathsOf(bx.documentId))[0]!)).toBe(true);
+    expect((await query<{ content: string }>('SELECT content FROM messages WHERE id = $1', [qb.messageId]))[0]!.content).not.toBe('');
+  });
+
+  it('a version being ingested while the account is deleted is not resurrected', async () => {
+    const a = await makeUser(app);
+    const up = await uploadOnly(a.agent, 'warranty.txt', WARRANTY);
+    let release!: () => void;
+    let started!: () => void;
+    const hasStarted = new Promise<void>((r) => (started = r));
+    const gate = new Promise<void>((r) => (release = r));
+    const slow: Embedder = {
+      ...makeFakeEmbedder(),
+      embedDocuments: async (texts: string[]) => {
+        started();
+        await gate;
+        return makeFakeEmbedder().embedDocuments(texts);
+      },
+    };
+    const running = ingestVersion(up.versionId, { embedder: slow });
+    await hasStarted;
+    expect((await a.agent.delete('/api/account').send({ email: a.email })).status).toBe(204);
+    release();
+    expect(await running).toBe('skipped');
+    expect(await count('SELECT count(*) n FROM chunks')).toBe(0);
+    expect(await count('SELECT count(*) n FROM documents')).toBe(0);
+    expect(await count('SELECT count(*) n FROM document_versions')).toBe(0);
+    expect(existsSync(userDir(a.user.id))).toBe(false);
+  });
+});

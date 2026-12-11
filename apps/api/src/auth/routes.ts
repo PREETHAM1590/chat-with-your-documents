@@ -16,6 +16,8 @@ const cookieOpts = () => ({
   path: '/',
 });
 
+export const clearSession = (res: Response) => res.clearCookie('session', cookieOpts());
+
 const setSession = (res: Response, userId: string) =>
   res.cookie('session', signToken(userId), { ...cookieOpts(), maxAge: SESSION_MAX_AGE_MS });
 
@@ -47,7 +49,7 @@ export function authRouter(limiter?: RequestHandler): Router {
   });
 
   r.post('/logout', (_req, res) => {
-    res.clearCookie('session', cookieOpts());
+    clearSession(res);
     res.status(204).end();
   });
 
