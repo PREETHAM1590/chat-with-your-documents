@@ -2,6 +2,8 @@
 
 Screen recording with voice-over. The app runs in mock mode (no API key), so the amber banner is visible throughout and the voice-over says so.
 
+The recorded video, [docs/demo/demo.mp4](docs/demo/demo.mp4), follows this script in a shorter form but was made in DeepSeek mode (a key was set), so it has no banner and its banner and injection lines are reworded to match. The README's "Demo video" section lists what it shows.
+
 ## Before recording
 
 - `docker compose up --build` is running; http://localhost:3000 is open in a normal window, and a second private window is ready.
