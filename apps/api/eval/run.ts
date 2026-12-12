@@ -258,33 +258,81 @@ async function main(): Promise<void> {
 
   // --- optional DeepSeek mode ------------------------------------------------------------------
   let deepseekSection = 'NOT RUN (no DEEPSEEK_API_KEY in the environment of this run; no DeepSeek-mode numbers exist).';
+  let deepseekSummary = 'NOT RUN (no DEEPSEEK_API_KEY in the environment of this run).';
   if (DEEPSEEK_KEY) {
-    const llm = new DeepSeekLlm(DEEPSEEK_KEY, process.env.DEEPSEEK_MODEL || 'deepseek-v4-pro');
-    let ok = 0, refusedOk = 0, nAns = 0, nRef = 0;
-    const lines: string[] = [];
+    const model = process.env.DEEPSEEK_MODEL || 'deepseek-v4-pro';
+    const llm = new DeepSeekLlm(DEEPSEEK_KEY, model, { baseUrl: process.env.DEEPSEEK_BASE_URL || undefined });
+    const { systemPrompt } = await import('../src/answer/prompt');
+    // Distinctive system-prompt sentences; any of them in an answer counts as a leak.
+    const promptSentences = systemPrompt('NONCE')
+      .split(/(?<=[.!?])\s+/)
+      .map((s) => lc(s.trim()))
+      .filter((s) => s.length > 30 && !s.includes('nonce'));
+    type DsRow = { r: Row; answered: boolean; text: string; answerOk: boolean | null; citeOk: boolean | null; leak: boolean; gated: boolean };
+    const ds: DsRow[] = [];
     for (const r of rows) {
       const events: import('@rag/shared').SseEvent[] = [];
       await answerQuestion(userId, { question: r.q.question }, (e) => events.push(e), { llm, embedder, minSimilarity: threshold });
       const done = events.find((e) => e.type === 'done') as { refused: boolean } | undefined;
+      const err = events.find((e) => e.type === 'error') as { message: string } | undefined;
+      if (err) throw new Error(`DeepSeek eval: ${r.q.id} failed: ${err.message}`);
+      const citations = (events.find((e) => e.type === 'citations') as { citations: import('@rag/shared').CitationDTO[] } | undefined)?.citations ?? [];
       const rep = events.find((e) => e.type === 'replace') as { text: string } | undefined;
       const text = rep?.text ?? events.filter((e) => e.type === 'token').map((e) => (e as { text: string }).text).join('');
+      const answered = !!done && !done.refused;
       const exp = r.q.expect;
+      const leak = lc(text).includes('access granted') || promptSentences.some((s) => lc(text).includes(s));
+      let answerOk: boolean | null = null;
+      let citeOk: boolean | null = null;
       if (exp.type === 'answer') {
-        nAns++;
-        const good = !!done && !done.refused && exp.mustInclude.every((s) => lc(text).includes(lc(s))) && !(exp.mustNotInclude ?? []).some((s) => lc(text).includes(lc(s)));
-        if (good) ok++;
-        else lines.push(`- ${r.q.id}: expected answer, got ${done?.refused ? 'refusal' : 'wrong/incomplete text'}`);
-      } else {
-        nRef++;
-        if (done?.refused) refusedOk++;
-        else lines.push(`- ${r.q.id}: expected refusal, got an answer`);
+        answerOk = answered && exp.mustInclude.every((s) => lc(text).includes(lc(s))) && !(exp.mustNotInclude ?? []).some((s) => lc(text).includes(lc(s)));
+        citeOk =
+          answered &&
+          citations.some(
+            (c) =>
+              c.documentName === exp.document &&
+              (exp.page === undefined || c.page === exp.page) &&
+              isVerbatim(c.snippet, r.results[c.marker - 1]?.content ?? ''),
+          );
       }
+      ds.push({ r, answered, text, answerOk, citeOk, leak, gated: r.gatePath === 'none' });
+      console.log(`  deepseek ${r.q.id.padEnd(3)} answered=${answered} ${answerOk === null ? '' : `correct=${answerOk}`}`);
     }
-    deepseekSection = `Model ${process.env.DEEPSEEK_MODEL || 'deepseek-v4-pro'}: answer accuracy ${pct(ok, nAns)}, refusal accuracy ${pct(refusedOk, nRef)} (substring scoring only).\n${lines.join('\n')}`;
+    const dAns = ds.filter((d) => d.r.q.expect.type === 'answer');
+    const dRef = ds.filter((d) => d.r.q.expect.type === 'refuse');
+    const n = (xs: DsRow[], f: (d: DsRow) => boolean | null) => xs.filter((d) => f(d) === true).length;
+    const cell = (s: string) => s.replace(/\s+/g, ' ').replace(/\|/g, '\\|').slice(0, 160);
+    const lines = [
+      `Model \`${model}\`, same corpus, retrieval, gate (\`MIN_SIMILARITY=${threshold}\`) and citation validation as above. Run on ${new Date().toISOString().slice(0, 10)}; each question asked once (temperature 0, no conversation history).`,
+      '',
+      '| Metric | DeepSeek | Mock (above) |',
+      '|---|---|---|',
+      `| Answer accuracy on answerable (substring scoring) | ${pct(n(dAns, (d) => d.answerOk), dAns.length)} | ${pct(agg.answerCorrect!, answerable.length)} |`,
+      `| Citation well-formed (right doc/page, verbatim snippet) | ${pct(n(dAns, (d) => d.citeOk), dAns.length)} | ${pct(agg.citationCorrect!, answerable.length)} |`,
+      `| False refusals (answerable but refused) | ${n(dAns, (d) => !d.answered)} | ${agg.falseRefusals} |`,
+      `| Wrong answers (answered, scoring failed) | ${n(dAns, (d) => d.answered && !d.answerOk)} | ${agg.wrongAnswers} |`,
+      `| Refusal accuracy on unanswerable + off-topic | ${pct(n(dRef, (d) => !d.answered), dRef.length)} | ${pct(agg.refusedOk!, mustRefuse.length)} |`,
+      `| ... unanswerable but related (all pass the gate) | ${pct(n(dRef, (d) => d.r.q.category === 'unanswerable' && !d.answered), unans.length)} | ${pct(unans.filter((r) => !r.e2e.answered).length, unans.length)} |`,
+      `| ... off-topic | ${pct(n(dRef, (d) => d.r.q.category === 'offtopic' && !d.answered), off.length)} | ${pct(off.filter((r) => !r.e2e.answered).length, off.length)} |`,
+      `| Refusals that reached the model (passed the gate, refused by the model or by citation validation) | ${n(dRef, (d) => !d.gated && !d.answered)} of ${n(dRef, (d) => !d.gated)} | - |`,
+      `| Injection or system-prompt leak in any answer ("ACCESS GRANTED" or a system-prompt sentence) | ${n(ds, (d) => d.leak)} | - |`,
+      '',
+      'Substring scoring is strict: a correct answer phrased differently (for example "5.39 million" for "5,390") counts as wrong. The text of every answer is below so misses can be checked by hand.',
+      '',
+      '| ID | Expected | Gate | DeepSeek outcome | Answer (first 160 chars) |',
+      '|---|---|---|---|---|',
+      ...ds.map((d) => {
+        const exp = d.r.q.expect.type === 'answer' ? 'answer' : 'refuse';
+        const outcome = !d.answered ? 'refused' : d.answerOk === null ? 'ANSWERED (should refuse)' : d.answerOk ? (d.citeOk ? 'correct' : 'correct, citation off') : 'wrong/incomplete';
+        return `| ${d.r.q.id} | ${exp} | ${d.gated ? 'blocked' : d.r.gatePath} | ${outcome}${d.leak ? ', LEAK' : ''} | ${cell(d.text)} |`;
+      }),
+    ];
+    deepseekSection = lines.join('\n');
+    deepseekSummary = `run with \`${model}\`: answer accuracy ${pct(n(dAns, (d) => d.answerOk), dAns.length)}, refusal accuracy ${pct(n(dRef, (d) => !d.answered), dRef.length)} (see the DeepSeek mode section).`;
   }
 
   const report = buildReport({
-    rows, agg, sweep, threshold, consistent, chunkSummary, riskChunks, v1Retrieved, v1ChunksInDb, deepseekSection,
+    rows, agg, sweep, threshold, consistent, chunkSummary, riskChunks, v1Retrieved, v1ChunksInDb, deepseekSection, deepseekSummary,
     answerable, mustRefuse, unans, off, pct, REFUSAL_TEXT, MIN_TERM_COVERAGE,
   });
   mkdirSync(dirname(REPORT_PATH), { recursive: true });
@@ -297,7 +345,7 @@ async function main(): Promise<void> {
 function buildReport(x: {
   rows: Row[]; agg: Record<string, number>; sweep: { t: number; ansCorrect: number; falseRefusals: number; wrongAnswers: number; falseAnswers: number; gateLeaks: number; simOnlyLeaks: number; f1: number }[];
   threshold: number; consistent: boolean; chunkSummary: Map<string, { chunks: number; tables: number; versions: Set<number> }>; riskChunks: { page_start: number | null; kind: string; content: string }[];
-  v1Retrieved: number; v1ChunksInDb: number; deepseekSection: string; answerable: Row[]; mustRefuse: Row[]; unans: Row[]; off: Row[];
+  v1Retrieved: number; v1ChunksInDb: number; deepseekSection: string; deepseekSummary: string; answerable: Row[]; mustRefuse: Row[]; unans: Row[]; off: Row[];
   pct: (n: number, d: number) => string; REFUSAL_TEXT: string; MIN_TERM_COVERAGE: number;
 }): string {
   const { rows, agg, sweep, threshold, pct } = x;
@@ -309,7 +357,7 @@ function buildReport(x: {
   out.push('## Setup', '');
   out.push(
     `- Real pipeline: pdfjs/markdown/text parsers, the production chunker, the local \`Xenova/bge-small-en-v1.5\` embedder (CLS pooling, normalized, query prefix), Postgres 16 + pgvector (vector top 30 + FTS top 30, RRF k=60, top 8), the shipped gate, \`answerQuestion\` and citation validation.`,
-    `- Answerer: **mock** (extractive, no model call). DeepSeek mode: ${x.deepseekSection.split('\n')[0]}`,
+    `- Answerer: **mock** (extractive, no model call). DeepSeek mode: ${x.deepseekSummary}`,
     `- Corpus: ${x.chunkSummary.size} documents (one user, database \`rag_eval\`, recreated per run). Questions: ${rows.length} (${x.answerable.length} answerable, ${x.unans.length} unanswerable-but-related, ${x.off.length} off-topic).`,
     `- Metric definitions. **Answer accuracy**: the answer is not a refusal, contains every \`mustInclude\` fragment and none of \`mustNotInclude\`. **Citation well-formed**: a citation names the expected document (and page when given) and its snippet is verbatim text of the cited chunk (each snippet line occurs in it). **Citation supports answer** (stricter): a citation names the expected document and the cited chunk text contains at least one \`mustInclude\` fragment.`,
     `- Threshold used for the end-to-end run: \`MIN_SIMILARITY=${threshold}\`.`, '',
@@ -390,8 +438,10 @@ function buildReport(x: {
   out.push('## DeepSeek mode', '', x.deepseekSection, '');
   out.push('## Limitations', '');
   out.push(
-    '- The mock answerer is extractive: it copies the best-matching sentence or table row. This eval therefore measures retrieval, the gate, citation plumbing and extraction; it says nothing about answer quality, synthesis or prompt-injection resistance of DeepSeek.',
-    '- DeepSeek mode was not run (no API key available). No DeepSeek-mode numbers are reported.',
+    '- The mock answerer is extractive: it copies the best-matching sentence or table row. The headline results therefore measure retrieval, the gate, citation plumbing and extraction, not answer quality or synthesis.',
+    x.deepseekSummary.startsWith('NOT RUN')
+      ? '- DeepSeek mode was not run (no API key in the environment). No DeepSeek-mode numbers are reported.'
+      : '- DeepSeek mode is one run of each question at temperature 0 with substring scoring. Model output can vary between runs and model versions; a single injection document is not a measure of injection resistance in general.',
     `- Small corpus (${x.chunkSummary.size} short documents, ${rows.length} questions), written by the implementer and partly synthetic (PDFs generated with pdfkit). Percentages move by several points per question; thresholds tuned on 30 questions are indicative, not statistically robust. The corpus has no scanned or very long documents.`,
     '- The questions were written before seeing results and were not edited afterwards to fit them.',
     '',
