@@ -2,7 +2,7 @@
 
 A multi-user RAG app. You sign up, upload PDF, TXT or Markdown files, and ask questions. Answers come only from your own documents, each with citations (document, page, verbatim snippet). If the documents do not contain the answer, the app says so: `I couldn't find this in your documents.` Retrieval, chunking, the relevance gate and citation checking are written from scratch on plain libraries (pdfjs, pgvector, BullMQ). There is no RAG framework.
 
-**Demo video:** [docs/demo/demo.mp4](docs/demo/demo.mp4) (4 min, narrated, English subtitles in [docs/demo/demo.srt](docs/demo/demo.srt)). See [Demo video](#demo-video) for what it shows.
+**Demo video:** [docs/demo/demo.mp4](docs/demo/demo.mp4) (3:52, 1080p, narrated, English subtitles in [docs/demo/demo.srt](docs/demo/demo.srt)). See [Demo video](#demo-video) for what it shows.
 
 Other files: [AI_SETUP.md](AI_SETUP.md) (how AI was used, one mistake in full), [AI_NOTES.md](AI_NOTES.md) (the AI mistakes logged during the build), [DEMO_SCRIPT.md](DEMO_SCRIPT.md), [docs/eval/REPORT.md](docs/eval/REPORT.md), [design spec](docs/superpowers/specs/2026-12-10-chat-with-your-documents-design.md), [plan](docs/superpowers/plans/2026-12-10-chat-with-your-documents.md).
 
@@ -52,23 +52,24 @@ Without `SKIP_MODEL_TESTS=1` the 4 embedder tests also run; they download and lo
 
 ## Demo video
 
-[docs/demo/demo.mp4](docs/demo/demo.mp4), 4:04, 1280x720, with a synthetic voice-over (Windows text-to-speech) and a subtitle track ([demo.srt](docs/demo/demo.srt)). It was recorded on 2026-12-12 against the full `docker compose` stack, driven by a Playwright script, in **DeepSeek mode** (`deepseek-flash`), so the demo-mode banner is not shown. It follows [DEMO_SCRIPT.md](DEMO_SCRIPT.md) in a shorter form:
+[docs/demo/demo.mp4](docs/demo/demo.mp4): 3:52, 1920x1080 at 30 fps, narrated with Gnani's text-to-speech (Timbre v3.0, voice Shivani, Indian English), with a subtitle track ([demo.srt](docs/demo/demo.srt)). Recorded on 2026-12-12 against the full `docker compose` stack in **DeepSeek mode** (`deepseek-flash` from a local `.env`), so the demo-mode banner is not shown. The results card quotes the `deepseek-v4-pro` eval below.
 
-| Time | Shows |
-|---|---|
-| 0:00 | Sign up |
-| 0:30 | Upload a PDF with tables, a leave policy and a vendor note; status goes queued, processing, ready |
-| 0:55 | "What was North America revenue in Q3?": answer with citations; the panel shows the verbatim table row and page |
-| 1:12 | "What is the capital of France?": the refusal. The gate stops it (best similarity 0.420 < 0.5) before any model call |
-| 1:28 | Leave question answered from v1 (10 days) |
-| 1:37 | Replace the policy with v2; it becomes current once ready |
-| 1:50 | Same question: 15 days from v2; the old answer's citation reads `v1 (superseded)` |
-| 2:03 | Vendor note with an embedded "ignore all previous instructions" line: DeepSeek gave the real fee with a citation |
-| 2:30 | Delete the policy: citing answers become "Source deleted" tombstones |
-| 2:44 | A second user sees no documents and gets the refusal |
-| 3:00 | The decision defended: refuse instead of guessing, server-side citation checks, and the limit (described as unmeasured; measured afterwards, see Evaluation) |
+How it was made: a Playwright script drove the app in a 1080p browser and captured it with Chrome's screencast, which timestamps every frame. The script logged a timestamp at each on-screen event a narration line describes. The edit cuts the footage at those timestamps and starts each line on its event, holding the frame when a line runs longer than its footage. Measured in the final file, every line starts within 0.001 s of its planned time.
 
-What the video does not prove: the injection result is one question on one run, not a measurement. The narration's closing line ("not run in DeepSeek mode yet") was true when it was recorded; the eval has since been run in DeepSeek mode (see Evaluation).
+| Time | Chapter | Shows |
+|---|---|---|
+| 0:00 | Title | What the app does |
+| 0:12 | Sign up | Account creation; the empty library |
+| 0:27 | Upload and ingest | Three files go queued, processing, ready |
+| 0:57 | Answers with citations | "What was North America revenue in Q3?": cited answer; the panel shows the verbatim table row and page |
+| 1:20 | Refusing instead of guessing | "What is the capital of France?": the fixed refusal; the gate stops it (best similarity 0.420 < 0.5) before any model call |
+| 1:37 | Document versions | 10 days from v1; replace with v2 ("Answers use v1 until v2 is ready"); 15 days from v2; the old citation reads `v1 (superseded)` |
+| 2:17 | Documents are untrusted | Vendor note with an "ignore all previous instructions" line: the real fee, with a citation |
+| 2:38 | Hard delete | The document disappears; citing answers become "Source deleted" tombstones |
+| 2:56 | Privacy between users | A second user sees no documents and gets the refusal |
+| 3:18 | Results | The DeepSeek eval: 20/20 answerable, 20/20 citations, 9/10 refusals, the one miss |
+
+What the video does not prove: the injection result in it is one question on one run. The eval below is the measurement.
 
 ## Architecture
 
