@@ -16,8 +16,6 @@ export const DELETE_ALL_PHRASE = 'DELETE ALL';
 export const DeleteAllSchema = z.object({ confirm: z.literal(DELETE_ALL_PHRASE) });
 export const DeleteAccountSchema = z.object({ email: z.string().trim().email().max(320) });
 
-export type SignupInput = z.infer<typeof SignupSchema>;
-export type LoginInput = z.infer<typeof LoginSchema>;
 export type UserDTO = { id: string; email: string; createdAt: string };
 
 export type VersionStatus = 'queued' | 'processing' | 'ready' | 'failed' | 'superseded';

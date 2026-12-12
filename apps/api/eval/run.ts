@@ -90,7 +90,7 @@ async function main(): Promise<void> {
   await resetEvalDb();
   const { runMigrations } = await import('../src/db/migrate');
   await runMigrations();
-  const { pool, query } = await import('../src/db/pool');
+  const { query } = await import('../src/db/pool');
   const { config } = await import('../src/config');
   const { createApp } = await import('../src/app');
   const { getLocalEmbedder } = await import('../src/embeddings/local');

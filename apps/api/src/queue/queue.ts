@@ -32,10 +32,3 @@ export async function removeIngestJobs(versionIds: string[]): Promise<void> {
   const q = ingestQueue();
   await Promise.all(versionIds.map((id) => q.remove(id).catch(() => 0)));
 }
-
-export async function closeIngestQueue(): Promise<void> {
-  await queue?.close();
-  conn?.disconnect();
-  queue = undefined;
-  conn = undefined;
-}

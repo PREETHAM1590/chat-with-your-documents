@@ -13,7 +13,6 @@ export class AppError extends Error {
 }
 
 export const notFound = (what = 'Resource'): AppError => new AppError(404, 'not_found', `${what} not found`);
-export const badRequest = (msg: string): AppError => new AppError(400, 'bad_request', msg);
 
 // Express identifies error middleware by arity (4 args), so `next` must stay.
 export const errorHandler: ErrorRequestHandler = (err, req, res, _next) => {
